@@ -80,6 +80,10 @@ export interface KnowledgeBaseDto {
   categoryDistribution: Record<string, number>
   sourceFileName?: string | null
   createdAt: string
+  /** 建库来源：PARSED=题目清单 / VECTOR=知识文档 */
+  sourceType?: KnowledgeSourceType
+  /** 向量块数（VECTOR 库 > 0） */
+  chunkCount?: number
 }
 
 /** 题目预览条目（GET /api/knowledge-bases/{id}/questions） */
@@ -95,6 +99,32 @@ export interface CreateKnowledgeBaseResult {
   knowledgeBase: KnowledgeBaseDto
   parsedCount: number
   skippedCount: number
+}
+
+// ===== RAG 回归（文档向量化 + LLM 生成题目 + 知识库问答）=====
+
+/** 建库来源：PARSED=题目清单解析 / VECTOR=知识文档向量化 */
+export type KnowledgeSourceType = 'PARSED' | 'VECTOR'
+
+/** LLM 生成的一道候选题（DRAFT，待确认启用） */
+export interface GeneratedQuestionDto {
+  id: number
+  seq: number
+  category?: string | null
+  stem: string
+  referenceAnswer: string
+  difficulty: 'EASY' | 'MEDIUM' | 'HARD'
+  keyPoints?: string | null
+  scoringCriteria?: string | null
+  followUps?: string | null
+  status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED'
+}
+
+/** 生成题目结果 */
+export interface GenerateQuestionsResult {
+  kbId: number
+  generatedCount: number
+  questions: GeneratedQuestionDto[]
 }
 
 // ===== 评估报告（GET /api/assessment/{sessionId}/report，字段对齐 AssessmentReportService.generate）=====

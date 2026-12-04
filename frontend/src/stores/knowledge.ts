@@ -40,12 +40,12 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
    * 上传文档新建知识库。成功后刷新列表并回显解析统计；
    * 失败（重名/格式/0 题）→ error 置为后端中文提示，不建库。
    */
-  async function create(file: File, name: string, description?: string) {
+  async function create(file: File, name: string, description?: string, sourceType?: string) {
     creating.value = true
     error.value = ''
     try {
       const content = await file.text()
-      lastCreated.value = await createKnowledgeBase(name, file.name, content, description)
+      lastCreated.value = await createKnowledgeBase(name, file.name, content, description, sourceType)
       await loadBases()
       return lastCreated.value
     } catch (e) {

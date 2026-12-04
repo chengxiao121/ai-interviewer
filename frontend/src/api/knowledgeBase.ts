@@ -35,10 +35,12 @@ export async function createKnowledgeBase(
   fileName: string,
   content: string,
   description?: string,
+  sourceType?: string,
 ): Promise<CreateKnowledgeBaseResult> {
   const params = new URLSearchParams({ name })
   if (description && description.trim()) params.set('description', description.trim())
   if (fileName) params.set('fileName', fileName)
+  if (sourceType) params.set('sourceType', sourceType)
   const resp = await fetch(`${BASE}/knowledge-bases?${params.toString()}`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain; charset=utf-8' },

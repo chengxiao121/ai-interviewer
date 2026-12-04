@@ -2,12 +2,13 @@
 import { onMounted, ref } from 'vue'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { isAllowedQuestionFile } from '@/api/knowledgeBase'
-import type { KnowledgeBaseDto } from '@/types'
+import { generateQuestions, listDrafts, enableDrafts, discardDrafts } from '@/api/rag'
+import type { KnowledgeBaseDto, GeneratedQuestionDto, KnowledgeSourceType } from '@/types'
 
 /**
- * 知识库（题库）管理页（阶段 12 重做）：
- * 上传新建（【考点】+【参考答案】格式 txt/md，原文不保存）/ 列表 / 删除 / 题目预览 / 空状态引导。
- * 旧的"同步目录 + 文档块数表格"已随向量链路废弃（接口在阶段 7 删除）。
+ * 知识库管理页（RAG 回归后）：
+ *   两种建库模式——题目清单（解析成题，原行为）/ 知识文档（向量化，之后 LLM 生成题目）；
+ *   列表 / 删除 / 题目预览 / 草稿确认（生成后逐条预览，启用才进组卷）。
  */
 const knowledgeStore = useKnowledgeStore()
 
@@ -17,6 +18,7 @@ const pendingFile = ref<File | null>(null)
 const kbName = ref('')
 const kbDescription = ref('')
 const formError = ref('')
+const sourceType = ref<KnowledgeSourceType>('PARSED')
 
 onMounted(() => {
   knowledgeStore.loadBases()
@@ -49,7 +51,7 @@ async function submitCreate() {
     formError.value = '请填写知识库名称'
     return
   }
-  const result = await knowledgeStore.create(pendingFile.value, kbName.value, kbDescription.value)
+  const result = await knowledgeStore.create(pendingFile.value, kbName.value, kbDescription.value, sourceType.value)
   if (result) {
     // 成功后清空表单，横幅展示解析统计
     pendingFile.value = null
@@ -88,6 +90,65 @@ function togglePreview(kb: KnowledgeBaseDto) {
   }
 }
 
+// ===== LLM 生成题目 + 草稿确认（VECTOR 知识库）=====
+const generatingKb = ref<number | null>(null)
+const genCount = ref<Record<number, number>>({})
+const genFocus = ref<Record<number, string>>({})
+const genError = ref<Record<number, string>>({})
+/** 展开草稿面板的 kbId → 草稿列表 */
+const draftsOpen = ref<Record<number, boolean>>({})
+const drafts = ref<Record<number, GeneratedQuestionDto[]>>({})
+
+async function generateFor(kb: KnowledgeBaseDto) {
+  generatingKb.value = kb.id
+  genError.value[kb.id] = ''
+  try {
+    const result = await generateQuestions(kb.id, genCount.value[kb.id] ?? 10, genFocus.value[kb.id])
+    drafts.value[kb.id] = result.questions
+    draftsOpen.value[kb.id] = true
+    await knowledgeStore.loadBases()
+  } catch (e) {
+    genError.value[kb.id] = (e as Error).message
+  } finally {
+    generatingKb.value = null
+  }
+}
+
+async function toggleDrafts(kb: KnowledgeBaseDto) {
+  draftsOpen.value[kb.id] = !draftsOpen.value[kb.id]
+  if (draftsOpen.value[kb.id] && !drafts.value[kb.id]) {
+    try {
+      drafts.value[kb.id] = await listDrafts(kb.id)
+    } catch (e) {
+      genError.value[kb.id] = (e as Error).message
+    }
+  }
+}
+
+async function confirmDrafts(kb: KnowledgeBaseDto, ids?: number[]) {
+  try {
+    const n = await enableDrafts(kb.id, ids)
+    genError.value[kb.id] = ''
+    drafts.value[kb.id] = await listDrafts(kb.id)
+    await knowledgeStore.loadBases()
+    alert(`已启用 ${n} 道题目，现在可以用于组卷了。`)
+  } catch (e) {
+    genError.value[kb.id] = (e as Error).message
+  }
+}
+
+async function dropDrafts(kb: KnowledgeBaseDto, ids?: number[]) {
+  if (!window.confirm(ids?.length ? `确认丢弃选中的 ${ids.length} 道草稿？` : '确认丢弃该库全部草稿题？')) return
+  try {
+    const n = await discardDrafts(kb.id, ids)
+    drafts.value[kb.id] = await listDrafts(kb.id)
+    await knowledgeStore.loadBases()
+    alert(`已丢弃 ${n} 道草稿题。`)
+  } catch (e) {
+    genError.value[kb.id] = (e as Error).message
+  }
+}
+
 function fmtDate(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10)
@@ -114,11 +175,26 @@ function fmtDate(iso: string): string {
     <div class="table-wrap">
       <!-- 上传新建 -->
       <div class="paper-card upload-card">
-        <div class="card-title">上传题库文档</div>
-        <p class="upload-sub">
-          文档按「<code>【考点】题目…</code> + <code>【参考答案】…</code>」空行分隔的格式解析切题，
-          <code>##</code> 二级标题为分类。解析后原文不保存，需要更新重新上传即可。
-        </p>
+        <div class="card-title">上传知识库文档</div>
+        <p class="upload-sub">选择建库模式，两种模式互不干扰：<code>题目清单</code>直接解析成题；<code>知识文档</code>向量化后由 LLM 生成题目。</p>
+        <div class="mode-switch">
+          <button
+            class="mode-btn"
+            :class="{ active: sourceType === 'PARSED' }"
+            @click="sourceType = 'PARSED'"
+          >
+            <strong>题目清单</strong>
+            <small>【考点】+【参考答案】格式，解析即入库</small>
+          </button>
+          <button
+            class="mode-btn"
+            :class="{ active: sourceType === 'VECTOR' }"
+            @click="sourceType = 'VECTOR'"
+          >
+            <strong>知识文档</strong>
+            <small>整段知识文本，向量化后可 RAG 问答与 LLM 生成题目</small>
+          </button>
+        </div>
         <div class="upload-form">
           <button class="upload-btn" :disabled="knowledgeStore.creating" @click="fileInputRef?.click()">
             {{ pendingFile ? `✓ 已选择：${pendingFile.name}` : '＋ 选择题库文档（txt/md）' }}
@@ -133,12 +209,12 @@ function fmtDate(iso: string): string {
         <p v-if="formError" class="form-err">{{ formError }}</p>
       </div>
 
-      <!-- 创建结果横幅（解析统计，让用户自查"少了几道题"） -->
+      <!-- 创建结果横幅 -->
       <div v-if="knowledgeStore.lastCreated" class="create-result">
         <span class="mark">✓</span>
-        知识库「{{ knowledgeStore.lastCreated.knowledgeBase.name }}」创建成功：解析出
+        知识库「{{ knowledgeStore.lastCreated.knowledgeBase.name }}」创建成功<template v-if="sourceType === 'PARSED'">：解析出
         {{ knowledgeStore.lastCreated.parsedCount }} 道题<template v-if="knowledgeStore.lastCreated.skippedCount > 0">
-          ，另有 {{ knowledgeStore.lastCreated.skippedCount }} 道因缺【参考答案】被跳过（可点开预览自查）</template>。
+          ，另有 {{ knowledgeStore.lastCreated.skippedCount }} 道因缺【参考答案】被跳过</template></template><template v-else>：文档已向量化，可在下方生成题目或去「知识问答」提问</template>。
       </div>
 
       <div v-if="knowledgeStore.error" class="error-bar">
@@ -162,6 +238,7 @@ function fmtDate(iso: string): string {
             <span class="kb-name" :title="kb.name">{{ kb.name }}</span>
             <span class="kb-count">{{ kb.questionCount }} 题</span>
             <span class="kb-actions">
+              <RouterLink :to="{ name: 'rag', query: { kbId: String(kb.id) } }" class="btn small">知识问答</RouterLink>
               <button class="btn small" @click="togglePreview(kb)">
                 {{ expanded[kb.id] ? '收起题目' : '预览题目' }}
               </button>
@@ -191,6 +268,51 @@ function fmtDate(iso: string): string {
                 <div class="q-answer" :title="q.referenceAnswer">参考答案：{{ q.referenceAnswer }}</div>
               </li>
             </ol>
+          </div>
+
+          <!-- LLM 生成题目 + 草稿确认（仅知识文档库） -->
+          <div v-if="kb.sourceType === 'VECTOR'" class="rag-panel">
+            <div class="rag-head">
+              <strong>AI 生成题目</strong>
+              <span class="rag-chunks">已向量化 {{ kb.chunkCount ?? 0 }} 块</span>
+            </div>
+            <div class="rag-form">
+              <input v-model.number="genCount[kb.id]" class="gen-input" type="number" min="1" max="30" placeholder="生成题数（默认 10）" />
+              <input v-model="genFocus[kb.id]" class="gen-focus" type="text" maxlength="64" placeholder="关注方向（可选，如：并发）" />
+              <button class="btn small ink" :disabled="generatingKb === kb.id" @click="generateFor(kb)">
+                {{ generatingKb === kb.id ? '生成中…' : '生成题目' }}
+              </button>
+              <button class="btn small" @click="toggleDrafts(kb)">
+                {{ draftsOpen[kb.id] ? '收起草稿' : `草稿（${drafts[kb.id]?.length ?? 0}）` }}
+              </button>
+            </div>
+            <p v-if="genError[kb.id]" class="form-err">{{ genError[kb.id] }}</p>
+
+            <div v-if="draftsOpen[kb.id]" class="draft-box">
+              <div v-if="!drafts[kb.id]?.length" class="loading">暂无待确认草稿</div>
+              <template v-else>
+                <div class="draft-toolbar">
+                  <button class="btn small ink" @click="confirmDrafts(kb)">全部启用</button>
+                  <button class="btn small danger" @click="dropDrafts(kb)">全部丢弃</button>
+                </div>
+                <div v-for="q in drafts[kb.id]" :key="q.id" class="draft-item">
+                  <div class="draft-stem">
+                    <span class="q-seq">{{ q.seq }}</span>
+                    <span class="q-diff" :class="'diff-' + (q.difficulty || 'MEDIUM').toLowerCase()">{{ q.difficulty }}</span>
+                    <span v-if="q.category" class="q-cat">{{ q.category }}</span>
+                    <span class="q-text">{{ q.stem }}</span>
+                  </div>
+                  <div class="q-answer">参考答案：{{ q.referenceAnswer }}</div>
+                  <div v-if="q.keyPoints" class="q-extra">关键点：{{ q.keyPoints }}</div>
+                  <div v-if="q.scoringCriteria" class="q-extra">评分标准：{{ q.scoringCriteria }}</div>
+                  <div v-if="q.followUps" class="q-extra">追问：{{ q.followUps }}</div>
+                  <div class="draft-actions">
+                    <button class="btn small ink" @click="confirmDrafts(kb, [q.id])">启用</button>
+                    <button class="btn small danger" @click="dropDrafts(kb, [q.id])">丢弃</button>
+                  </div>
+                </div>
+              </template>
+            </div>
           </div>
         </div>
       </div>
@@ -527,5 +649,126 @@ function fmtDate(iso: string): string {
   letter-spacing: 0.26em;
   color: var(--cinnabar);
   margin-bottom: 6px;
+}
+
+/* ===== RAG 回归：建库模式选择 + LLM 生成/草稿确认 ===== */
+.mode-switch {
+  display: flex;
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+.mode-btn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.mode-btn strong {
+  font-size: 13px;
+  color: var(--ink-strong);
+}
+.mode-btn small {
+  font-size: 11px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+.mode-btn:hover {
+  border-color: var(--mint);
+}
+.mode-btn.active {
+  border-color: var(--mint);
+  background: var(--mint-wash);
+}
+.mode-btn.active strong {
+  color: var(--mint-deep);
+}
+
+.rag-panel {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--rule);
+}
+.rag-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.rag-head strong {
+  font-size: 13px;
+  color: var(--ink-strong);
+}
+.rag-chunks {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-soft);
+}
+.rag-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gen-input, .gen-focus {
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+}
+.gen-input { width: 130px; }
+.gen-focus { flex: 1; min-width: 160px; }
+
+.draft-box {
+  margin-top: 12px;
+  padding: 12px;
+  background: var(--paper-deep);
+  border-radius: 10px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.draft-toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.draft-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--rule);
+}
+.draft-stem {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.q-diff {
+  font-family: var(--mono);
+  font-size: 9px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-soft);
+}
+.q-diff.diff-easy { color: var(--mint-deep); border-color: var(--mint); }
+.q-diff.diff-hard { color: var(--danger-deep); border-color: var(--danger); }
+.q-extra {
+  font-size: 11px;
+  color: var(--ink-soft);
+  line-height: 1.6;
+  margin-top: 2px;
+}
+.draft-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
 }
 </style>

@@ -9,6 +9,7 @@ const nav = [
   { name: 'chat', label: '面试对话', en: 'INTERVIEW', path: '/chat' },
   { name: 'sessions', label: '会话管理', en: 'SESSIONS', path: '/sessions' },
   { name: 'knowledge', label: '知识库', en: 'KNOWLEDGE', path: '/knowledge' },
+  { name: 'rag', label: '知识问答', en: 'RAG CHAT', path: '/rag' },
 ]
 </script>
 
