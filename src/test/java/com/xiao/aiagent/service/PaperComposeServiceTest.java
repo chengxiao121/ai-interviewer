@@ -99,16 +99,22 @@ class PaperComposeServiceTest {
         }
 
         @Test
-        @DisplayName("题数缺省 → 用默认 20；越界（4 / 51）→ 直接拒绝")
+        @DisplayName("题数缺省/0 → 用默认 20；越界（51）→ 直接拒绝；下限 1 合法（小题库可面试）")
         void 题数归一() {
             service.compose(KB_ID, null, SESSION_ID, CANDIDATE_ID);
             verify(questionRepository).drawRandom(KB_ID, QuestionBankItem.STATUS_ACTIVE,
                     PaperComposeService.DEFAULT_QUESTION_COUNT);
+            // 0 与缺省同语义（≤0 用默认），不触发越界拒绝
+            service.compose(KB_ID, 0, SESSION_ID, CANDIDATE_ID);
+            verify(questionRepository, Mockito.times(2)).drawRandom(KB_ID, QuestionBankItem.STATUS_ACTIVE,
+                    PaperComposeService.DEFAULT_QUESTION_COUNT);
 
             assertThrows(IllegalArgumentException.class,
-                    () -> service.compose(KB_ID, PaperComposeService.MIN_QUESTION_COUNT - 1, SESSION_ID, CANDIDATE_ID));
-            assertThrows(IllegalArgumentException.class,
                     () -> service.compose(KB_ID, PaperComposeService.MAX_QUESTION_COUNT + 1, SESSION_ID, CANDIDATE_ID));
+            // 下限边界：1 道题合法（2026-12-04 起下限从 5 降到 1——容量不足由容量校验拒绝，题数下限不再重复设卡）
+            service.compose(KB_ID, PaperComposeService.MIN_QUESTION_COUNT, SESSION_ID, CANDIDATE_ID);
+            verify(questionRepository).drawRandom(KB_ID, QuestionBankItem.STATUS_ACTIVE,
+                    PaperComposeService.MIN_QUESTION_COUNT);
         }
 
         @Test

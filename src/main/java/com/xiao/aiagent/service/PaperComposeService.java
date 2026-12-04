@@ -43,9 +43,9 @@ public class PaperComposeService {
 
     private static final Logger log = LoggerFactory.getLogger(PaperComposeService.class);
 
-    /** 组卷题数默认值与允许区间（决策 6/待确认 6：默认 20，允许 5~50） */
+    /** 组卷题数默认值与允许区间：默认 20，允许 1~50（下限 1：小题库也应能面试，容量不足仍由校验拒绝） */
     public static final int DEFAULT_QUESTION_COUNT = 20;
-    public static final int MIN_QUESTION_COUNT = 5;
+    public static final int MIN_QUESTION_COUNT = 1;
     public static final int MAX_QUESTION_COUNT = 50;
 
     /** 考点短名长度上限：score_record.topic 是 varchar(64)（风险 5 的硬约束） */
@@ -72,7 +72,7 @@ public class PaperComposeService {
      * topics_json 给评估封闭词表与报告覆盖矩阵——评估与报告因此零改动。
      *
      * @param kbId          知识库 id（必须存在）
-     * @param questionCount 题数：null/≤0 用默认 20；超出 5~50 直接拒绝
+     * @param questionCount 题数：null/≤0 用默认 20；超出 1~50 直接拒绝
      * @param sessionId     会话 id（一场一张卷子，幂等）
      * @param candidateId   练习者 id（与资料模式同口径，跨会话薄弱点聚合的身份键）
      */
@@ -135,7 +135,7 @@ public class PaperComposeService {
         }
     }
 
-    /** 题数归一：缺省用默认；超出 5~50 直接拒绝（缺省是"没表达"，越界是"表达错了"） */
+    /** 题数归一：缺省用默认；超出 1~50 直接拒绝（缺省是"没表达"，越界是"表达错了"） */
     private static int normalizeCount(Integer questionCount) {
         if (questionCount == null || questionCount <= 0) {
             return DEFAULT_QUESTION_COUNT;
