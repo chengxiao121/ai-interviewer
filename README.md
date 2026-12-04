@@ -110,6 +110,18 @@ DASHSCOPE_API_KEY=sk-xxx
 >
 > 输出为空说明当前进程没拿到——回到上面检查一下是不是漏了"重开窗口"这一步。
 
+#### RAG 知识库问答：第二个 key `SILICONFLOW_API_KEY`
+
+向量化（embedding）走的是硅基流动免费模型 `BAAI/bge-m3`，**和上面的阿里云 key 是两条独立的线**，需要单独配一把：
+
+```powershell
+setx SILICONFLOW_API_KEY "sk-xxx"
+```
+
+- 获取：[硅基流动控制台](https://cloud.siliconflow.cn/) → API 密钥（免费模型需实名认证）
+- 同样要**重开终端/IDE**才生效；IDEA 启动配置也可以在 Environment variables 里加一行 `SILICONFLOW_API_KEY=sk-xxx`
+- **没设的后果**：应用能启动，但第一次上传「知识文档」或提问时向量化会报 401。只做资料面试 / 题目清单模式不受影响（那些不碰 embedding）
+
 ### 3. 启动后端
 
 ```bash

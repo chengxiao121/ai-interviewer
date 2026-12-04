@@ -11,5 +11,6 @@ import java.util.Map;
  */
 public record KnowledgeBaseDto(Long id, String name, String description, int questionCount,
                                Map<String, Integer> categoryDistribution,
-                               String sourceFileName, String createdAt) {
+                               String sourceFileName, String createdAt,
+                               String sourceType, int chunkCount) {
 }

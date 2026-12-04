@@ -42,4 +42,7 @@ public interface QuestionBankRepository extends JpaRepository<QuestionBankItem, 
     @Query("delete from QuestionBankItem q where q.kbId = :kbId")
     int deleteByKbId(@Param("kbId") Long kbId);
 
+    /** 该库指定状态的题目（草稿预览 / 批量启用用，按原序） */
+    List<QuestionBankItem> findByKbIdAndStatusOrderBySeq(Long kbId, String status);
+
 }

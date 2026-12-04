@@ -38,6 +38,8 @@ public class QuestionBankItem {
 
     /** 题目状态：可用（参与组卷） */
     public static final String STATUS_ACTIVE = "ACTIVE";
+    /** 题目状态：草稿（LLM 从文档生成，待用户确认启用；不参与组卷） */
+    public static final String STATUS_DRAFT = "DRAFT";
     /** 题目状态：归档（不参与组卷；暂不提供界面入口，为后续"下架坏题"预留） */
     public static final String STATUS_ARCHIVED = "ARCHIVED";
 
@@ -61,19 +63,35 @@ public class QuestionBankItem {
     @Column(nullable = false, columnDefinition = "text")
     private String referenceAnswer;
 
-    /** 分类（从文档的 `##` 二级标题解析，无标题时为 null） */
+    /** 分类（解析路径来自文档 `##` 标题；LLM 生成路径由模型判定） */
     @Column(length = 64)
     private String category;
 
-    /** 状态：ACTIVE（默认，可组卷）/ ARCHIVED（不参与组卷） */
+    /** 状态：ACTIVE（默认，可组卷）/ DRAFT（LLM 生成待确认）/ ARCHIVED（不参与组卷） */
     @Column(nullable = false, length = 16)
     private String status = STATUS_ACTIVE;
+
+    /** 难度：解析路径保持默认 MEDIUM；LLM 生成路径由模型判定（EASY/MEDIUM/HARD） */
+    @Column(nullable = false, length = 16)
+    private String difficulty = "MEDIUM";
+
+    /** 关键点（LLM 生成路径填写；解析路径为 null） */
+    @Column(columnDefinition = "text")
+    private String keyPoints;
+
+    /** 评分标准（LLM 生成路径填写；解析路径为 null） */
+    @Column(columnDefinition = "text")
+    private String scoringCriteria;
+
+    /** 追问池（LLM 生成路径填写，换行分隔；解析路径为 null） */
+    @Column(columnDefinition = "text")
+    private String followUps;
 
     /** 入库时间（服务端生成） */
     @Column(nullable = false)
     private LocalDateTime createdAt;
 
-    /** 全参构造（@Data 不生成） */
+    /** 7 参构造（解析路径用，结构化增强字段走默认值） */
     public QuestionBankItem(Long kbId, Integer seq, String stem, String referenceAnswer,
                             String category, String status, LocalDateTime createdAt) {
         this.kbId = kbId;
@@ -83,5 +101,22 @@ public class QuestionBankItem {
         this.category = category;
         this.status = status;
         this.createdAt = createdAt;
+    }
+
+    /** 全参构造（LLM 生成路径用，带结构化增强字段） */
+    public QuestionBankItem(Long kbId, Integer seq, String stem, String referenceAnswer,
+                            String category, String status, LocalDateTime createdAt,
+                            String difficulty, String keyPoints, String scoringCriteria, String followUps) {
+        this.kbId = kbId;
+        this.seq = seq;
+        this.stem = stem;
+        this.referenceAnswer = referenceAnswer;
+        this.category = category;
+        this.status = status;
+        this.createdAt = createdAt;
+        this.difficulty = difficulty;
+        this.keyPoints = keyPoints;
+        this.scoringCriteria = scoringCriteria;
+        this.followUps = followUps;
     }
 }

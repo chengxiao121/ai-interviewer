@@ -54,23 +54,36 @@ public class QuestionBankService {
 
     private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final QuestionBankRepository questionBankRepository;
+    private final DocumentVectorService documentVectorService;
 
     public QuestionBankService(KnowledgeBaseRepository knowledgeBaseRepository,
-                               QuestionBankRepository questionBankRepository) {
+                               QuestionBankRepository questionBankRepository,
+                               DocumentVectorService documentVectorService) {
         this.knowledgeBaseRepository = knowledgeBaseRepository;
         this.questionBankRepository = questionBankRepository;
+        this.documentVectorService = documentVectorService;
     }
 
+    /** 建库来源类型（用户拍板"上传时选模式"）：题目清单解析 / 知识文档向量化 */
+    public static final String SOURCE_PARSED = "PARSED";
+    public static final String SOURCE_VECTOR = "VECTOR";
+
     /**
-     * 新建知识库：校验 → 解析 → 落库（单事务：库和题同生共死，半途失败不留半套数据）。
+     * 新建知识库：校验 → 按模式建库（单事务：库和题同生共死，半途失败不留半套数据）。
+     *
+     * 两种模式（用户拍板"上传时选模式"）：
+     *   - PARSED（题目清单）：QuestionParser 解析成题，直接 ACTIVE，原文不保存；
+     *   - VECTOR（知识文档）：文档分块向量化入库，题目数 0，之后由用户触发 LLM 生成。
      *
      * @param name        知识库名（唯一，用户手填）
      * @param description 描述（可选）
      * @param fileName    上传的原始文件名（仅扩展名校验与溯源；原文不保存）
      * @param content     文档全文
+     * @param sourceType  PARSED（缺省）/ VECTOR
      */
     @Transactional
-    public CreateKnowledgeBaseResult create(String name, String description, String fileName, String content) {
+    public CreateKnowledgeBaseResult create(String name, String description, String fileName, String content,
+                                            String sourceType) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("请填写知识库名称");
         }
@@ -94,27 +107,62 @@ public class QuestionBankService {
         if (knowledgeBaseRepository.findByName(normalizedName).isPresent()) {
             throw new IllegalArgumentException("已存在同名知识库：" + normalizedName + "，请换一个名称");
         }
+        String mode = sourceType == null || sourceType.isBlank() ? SOURCE_PARSED : sourceType.strip().toUpperCase(Locale.ROOT);
+        if (!SOURCE_PARSED.equals(mode) && !SOURCE_VECTOR.equals(mode)) {
+            throw new IllegalArgumentException("建库模式仅支持 PARSED（题目清单）/ VECTOR（知识文档），收到：" + sourceType);
+        }
 
-        QuestionParser.ParseResult parsed = QuestionParser.parse(content);
-        if (parsed.questions().isEmpty()) {
+        String contentHash = md5Hex(content);
+
+        // PARSED 模式先解析再建库：解析 0 题时根本不落库（不建空库，与原逻辑一致）
+        QuestionParser.ParseResult parsed = SOURCE_PARSED.equals(mode) ? QuestionParser.parse(content) : null;
+        if (SOURCE_PARSED.equals(mode) && parsed.questions().isEmpty()) {
             throw new IllegalArgumentException(
                     "未从文档中解析出题目，请检查是否为「【考点】+【参考答案】」格式");
         }
 
         KnowledgeBase kb = new KnowledgeBase(normalizedName, description == null ? null : description.strip(),
-                parsed.parsedCount(), fileName, md5Hex(content), LocalDateTime.now());
+                0, fileName, contentHash, LocalDateTime.now());
+        kb.setSourceType(mode);
         final KnowledgeBase savedKb = knowledgeBaseRepository.save(kb);
 
-        // 落题：seq 按文档原序 1..n（UNIQUE(kb_id, seq) 兜底，重复解析不会写两遍）
+        if (SOURCE_VECTOR.equals(mode)) {
+            // 知识文档模式：分块向量化，题目数为 0（后续由 LLM 生成）
+            int chunks = documentVectorService.ingest(savedKb, content, contentHash);
+            log.info("知识库入库（VECTOR）：id={}, name={}, {} 块", savedKb.getId(), normalizedName, chunks);
+            return new CreateKnowledgeBaseResult(toDto(savedKb, List.of()), 0, 0);
+        }
+
         List<QuestionBankItem> items = parsed.questions().stream()
                 .map(q -> new QuestionBankItem(savedKb.getId(), 0, q.stem(), q.referenceAnswer(),
                         q.category(), QuestionBankItem.STATUS_ACTIVE, LocalDateTime.now()))
                 .toList();
         List<QuestionBankItem> saved = questionBankRepository.saveAll(renumber(items));
+        savedKb.setQuestionCount(parsed.parsedCount());
+        knowledgeBaseRepository.save(savedKb);
 
-        log.info("知识库入库：id={}, name={}, 解析 {} 题（跳过 {}）, source={}",
+        log.info("知识库入库（PARSED）：id={}, name={}, 解析 {} 题（跳过 {}）, source={}",
                 savedKb.getId(), normalizedName, parsed.parsedCount(), parsed.skippedCount(), fileName);
         return new CreateKnowledgeBaseResult(toDto(savedKb, saved), parsed.parsedCount(), parsed.skippedCount());
+    }
+
+    /** 兼容旧调用（缺省 PARSED 模式） */
+    public CreateKnowledgeBaseResult create(String name, String description, String fileName, String content) {
+        return create(name, description, fileName, content, SOURCE_PARSED);
+    }
+
+    /**
+     * 删除知识库：连带删除该库全部题目 + 向量块（单事务）。
+     * 历史会话不受影响（绑定只存 kbId，无外键约束，会话卡片库名降级为空）。
+     */
+    @Transactional
+    public void delete(Long id) {
+        KnowledgeBase kb = knowledgeBaseRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("知识库不存在或已删除：id=" + id));
+        int removed = questionBankRepository.deleteByKbId(id);
+        documentVectorService.deleteByKbId(id);
+        knowledgeBaseRepository.delete(kb);
+        log.info("知识库已删除：id={}, name={}, 连带删题 {} 道", id, kb.getName(), removed);
     }
 
     /** 知识库列表（含题目数与分类分布），按创建时间倒序 */
@@ -123,19 +171,6 @@ public class QuestionBankService {
         return knowledgeBaseRepository.findAllByOrderByCreatedAtDesc().stream()
                 .map(kb -> toDto(kb, questionBankRepository.findByKbIdOrderBySeq(kb.getId())))
                 .toList();
-    }
-
-    /**
-     * 删除知识库：连带删除该库全部题目（单事务）。
-     * 历史会话不受影响（绑定只存 kbId，无外键约束，会话卡片库名降级为空）。
-     */
-    @Transactional
-    public void delete(Long id) {
-        KnowledgeBase kb = knowledgeBaseRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("知识库不存在或已删除：id=" + id));
-        int removed = questionBankRepository.deleteByKbId(id);
-        knowledgeBaseRepository.delete(kb);
-        log.info("知识库已删除：id={}, name={}, 连带删题 {} 道", id, kb.getName(), removed);
     }
 
     /** 题目预览（前 N 道按原序），供管理页上传后自查解析质量 */
@@ -148,6 +183,58 @@ public class QuestionBankService {
                 .limit(n)
                 .map(q -> new QuestionPreviewDto(q.getSeq(), q.getCategory(), q.getStem(), q.getReferenceAnswer()))
                 .toList();
+    }
+
+    /**
+     * 草稿列表（LLM 生成路径）：供用户逐条预览、决定启用哪些。
+     */
+    @Transactional(readOnly = true)
+    public List<com.xiao.aiagent.dto.GeneratedQuestionDto> listDrafts(Long id) {
+        knowledgeBaseRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("知识库不存在或已删除：id=" + id));
+        return questionBankRepository.findByKbIdAndStatusOrderBySeq(id, QuestionBankItem.STATUS_DRAFT).stream()
+                .map(q -> new com.xiao.aiagent.dto.GeneratedQuestionDto(q.getId(), q.getSeq(), q.getCategory(),
+                        q.getStem(), q.getReferenceAnswer(), q.getDifficulty(), q.getKeyPoints(),
+                        q.getScoringCriteria(), q.getFollowUps(), q.getStatus()))
+                .toList();
+    }
+
+    /**
+     * 启用草稿题（用户确认后生效）：
+     * 传 ids = 只启用指定题；ids 为 null/空 = 该库全部 DRAFT 一键启用。
+     * 非该库的 id 被忽略（防止跨库误启用），启用后 COUNT 回写 knowledge_base.questionCount。
+     */
+    @Transactional
+    public int enableDrafts(Long id, List<Long> ids) {
+        KnowledgeBase kb = knowledgeBaseRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("知识库不存在或已删除：id=" + id));
+        List<QuestionBankItem> drafts = questionBankRepository.findByKbIdAndStatusOrderBySeq(id, QuestionBankItem.STATUS_DRAFT);
+        List<QuestionBankItem> target = drafts.stream()
+                .filter(q -> ids == null || ids.isEmpty() || ids.contains(q.getId()))
+                .toList();
+        for (QuestionBankItem q : target) {
+            q.setStatus(QuestionBankItem.STATUS_ACTIVE);
+        }
+        questionBankRepository.saveAll(target);
+        int active = questionBankRepository.countByKbIdAndStatus(id, QuestionBankItem.STATUS_ACTIVE);
+        kb.setQuestionCount(active);
+        knowledgeBaseRepository.save(kb);
+        log.info("草稿启用：kbId={}, 启用 {} 道, 现有 ACTIVE {} 道", id, target.size(), active);
+        return target.size();
+    }
+
+    /** 删除草稿（用户预览后丢弃坏题） */
+    @Transactional
+    public int deleteDrafts(Long id, List<Long> ids) {
+        knowledgeBaseRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("知识库不存在或已删除：id=" + id));
+        List<QuestionBankItem> drafts = questionBankRepository.findByKbIdAndStatusOrderBySeq(id, QuestionBankItem.STATUS_DRAFT);
+        List<QuestionBankItem> target = drafts.stream()
+                .filter(q -> ids == null || ids.isEmpty() || ids.contains(q.getId()))
+                .toList();
+        questionBankRepository.deleteAll(target);
+        log.info("草稿删除：kbId={}, 删除 {} 道", id, target.size());
+        return target.size();
     }
 
     /** seq 重编号（1..n，按解析原序）：新库没有历史序，直接顺序赋值 */
@@ -170,7 +257,8 @@ public class QuestionBankService {
         return new KnowledgeBaseDto(kb.getId(), kb.getName(), kb.getDescription(),
                 distribution.values().stream().mapToInt(Integer::intValue).sum(),
                 distribution, kb.getSourceFileName(),
-                kb.getCreatedAt() == null ? null : kb.getCreatedAt().toString());
+                kb.getCreatedAt() == null ? null : kb.getCreatedAt().toString(),
+                kb.getSourceType(), kb.getChunkCount() == null ? 0 : kb.getChunkCount());
     }
 
     private static String extension(String fileName) {

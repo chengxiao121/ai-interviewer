@@ -46,13 +46,15 @@ class QuestionBankServiceTest {
 
     private KnowledgeBaseRepository kbRepository;
     private QuestionBankRepository questionRepository;
+    private DocumentVectorService vectorService;
     private QuestionBankService service;
 
     @BeforeEach
     void setUp() {
         kbRepository = Mockito.mock(KnowledgeBaseRepository.class);
         questionRepository = Mockito.mock(QuestionBankRepository.class);
-        service = new QuestionBankService(kbRepository, questionRepository);
+        vectorService = Mockito.mock(DocumentVectorService.class);
+        service = new QuestionBankService(kbRepository, questionRepository, vectorService);
 
         // 公共桩：保存时回填 id（模拟数据库 IDENTITY 生成），saveAll 原样返回
         when(kbRepository.save(any(KnowledgeBase.class))).thenAnswer(inv -> {
@@ -126,6 +128,27 @@ class QuestionBankServiceTest {
         }
 
         @Test
+        @DisplayName("VECTOR 模式：知识文档向量化，题目数 0，不调用解析落题")
+        void 向量模式建库() {
+            when(vectorService.ingest(any(KnowledgeBase.class), any(), any())).thenReturn(5);
+
+            CreateKnowledgeBaseResult result =
+                    service.create("Java 教材", "描述", "book.md", "# 教材内容\n\n一大段知识……", "VECTOR");
+
+            assertEquals(0, result.parsedCount());
+            verify(vectorService).ingest(any(KnowledgeBase.class), any(), any());
+            verify(questionRepository, never()).saveAll(any());
+        }
+
+        @Test
+        @DisplayName("非法建库模式 → 400 拒绝")
+        void 非法模式拒绝() {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> service.create("库", null, "a.txt", VALID_DOC, "UNKNOWN"));
+            assertTrue(e.getMessage().contains("建库模式"));
+        }
+
+        @Test
         @DisplayName("非 txt/md 文件 → 拒绝；空内容 → 拒绝；空名称 → 拒绝")
         void 前置校验() {
             assertThrows(IllegalArgumentException.class,
@@ -152,6 +175,7 @@ class QuestionBankServiceTest {
             service.delete(1L);
 
             verify(questionRepository).deleteByKbId(1L);
+            verify(vectorService).deleteByKbId(1L);
             verify(kbRepository).delete(kb);
         }
 

@@ -60,6 +60,18 @@ public class KnowledgeBase {
     @Column(length = 64)
     private String contentHash;
 
+    /** 建库来源：PARSED（题目清单，原解析路径）/ VECTOR（知识文档，向量化 + LLM 生成） */
+    @Column(nullable = false, length = 16)
+    private String sourceType = "PARSED";
+
+    /** 向量块数（仅 VECTOR 库 > 0；供删除时按 kbId+序号构造 chunk id 清理 Redis） */
+    @Column(nullable = false)
+    private Integer chunkCount = 0;
+
+    /** 已向量化的文档 MD5（内容未变则跳过重复向量化，幂等） */
+    @Column(length = 64)
+    private String vectorizedHash;
+
     /** 创建时间（服务端生成） */
     @Column(nullable = false)
     private LocalDateTime createdAt;

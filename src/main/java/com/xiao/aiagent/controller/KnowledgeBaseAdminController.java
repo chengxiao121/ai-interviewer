@@ -1,6 +1,8 @@
 package com.xiao.aiagent.controller;
 
 import com.xiao.aiagent.dto.CreateKnowledgeBaseResult;
+import com.xiao.aiagent.dto.EnableDraftsRequest;
+import com.xiao.aiagent.dto.GeneratedQuestionDto;
 import com.xiao.aiagent.dto.KnowledgeBaseDto;
 import com.xiao.aiagent.dto.QuestionPreviewDto;
 import com.xiao.aiagent.service.QuestionBankService;
@@ -54,8 +56,9 @@ public class KnowledgeBaseAdminController {
     public CreateKnowledgeBaseResult create(@RequestParam("name") String name,
                                             @RequestParam(value = "description", required = false) String description,
                                             @RequestParam(value = "fileName", required = false) String fileName,
+                                            @RequestParam(value = "sourceType", required = false) String sourceType,
                                             @RequestBody String content) {
-        return questionBankService.create(name, description, fileName, content);
+        return questionBankService.create(name, description, fileName, content, sourceType);
     }
 
     /** 知识库列表（含题目数与分类分布，按创建时间倒序）——入场选择器与管理页共用 */
@@ -71,7 +74,25 @@ public class KnowledgeBaseAdminController {
         return questionBankService.previewQuestions(id, limit);
     }
 
-    /** 删除知识库（连带删题；历史会话不受影响，卡片库名降级为空） */
+    /** 草稿题列表（LLM 生成路径）：供用户逐条预览决定启用 */
+    @GetMapping("/{id}/drafts")
+    public List<GeneratedQuestionDto> listDrafts(@PathVariable Long id) {
+        return questionBankService.listDrafts(id);
+    }
+
+    /** 启用草稿题（ids 为空 = 全启用）：返回启用数量 */
+    @PostMapping("/{id}/drafts/enable")
+    public int enableDrafts(@PathVariable Long id, @RequestBody(required = false) EnableDraftsRequest body) {
+        return questionBankService.enableDrafts(id, body == null ? null : body.ids());
+    }
+
+    /** 丢弃草稿题（ids 为空 = 全丢弃）：返回丢弃数量 */
+    @PostMapping("/{id}/drafts/discard")
+    public int discardDrafts(@PathVariable Long id, @RequestBody(required = false) EnableDraftsRequest body) {
+        return questionBankService.deleteDrafts(id, body == null ? null : body.ids());
+    }
+
+    /** 删除知识库（连带删题 + 向量块；历史会话不受影响，卡片库名降级为空） */
     @DeleteMapping("/{id}")
     public void delete(@PathVariable Long id) {
         questionBankService.delete(id);
