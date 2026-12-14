@@ -229,10 +229,19 @@ public abstract class StreamingPipelineSupport {
                                                   RunnableConfig config) {
         String sessionId = config.threadId().orElse("unknown");
 
+        // 用 handle 而非 map+filter：AssistantMessage.getText() 可能返回 null
+        // （流式空块/工具调用消息），Reactor 的 map 不接受 mapper 返回 null——
+        // 一旦返回 null 直接抛 NPE，后面的 filter 根本来不及拦（实测坐实）。
+        // handle 不调 sink.next() 即跳过该元素，天然支持 null/空白过滤。
         Flux<String> answer = agentStream
-                .filter(m -> m instanceof AssistantMessage)
-                .map(Message::getText)
-                .filter(t -> t != null && !t.isBlank());
+                .<String>handle((message, sink) -> {
+                    if (message instanceof AssistantMessage assistant) {
+                        String text = assistant.getText();
+                        if (text != null && !text.isBlank()) {
+                            sink.next(text);
+                        }
+                    }
+                });
 
         AtomicReference<String> fullAnswer = new AtomicReference<>("");
 
@@ -245,8 +254,14 @@ public abstract class StreamingPipelineSupport {
 
         return answer
                 .doOnNext(chunk -> fullAnswer.set(fullAnswer.get() + chunk))
-                .map(chunk -> guard.feed(chunk))
-                .filter(t -> t != null && !t.isEmpty())
+                // 同理用 handle：guard.feed 在 truncate 模式命中后会返回 null，
+                // map 接 null 会抛 NPE（配置切成 truncate 即触发），handle 跳过即可。
+                .<String>handle((chunk, sink) -> {
+                    String safe = guard.feed(chunk);
+                    if (safe != null && !safe.isEmpty()) {
+                        sink.next(safe);
+                    }
+                })
                 .doFinally(signal -> {
                     if (signal == SignalType.ON_COMPLETE) {
                         if (guard.hitCount() > 0) {
