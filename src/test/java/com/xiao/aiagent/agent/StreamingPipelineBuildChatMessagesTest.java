@@ -85,10 +85,9 @@ class StreamingPipelineBuildChatMessagesTest {
         support = newSupport(chatMemory, weaknessProfileService,
                 interviewPlanService, answerEvaluatorService, lifecycleService);
 
-        // 公共桩：薄弱点为空（不注入）、评估注入为空（不干扰断言）、记忆窗口为空。
+        // 公共桩：薄弱点为空（不注入）、上一问快照为空（首轮，异步评估跳过）、记忆窗口为空。
         when(weaknessProfileService.loadProfile(anyString())).thenReturn("");
-        when(answerEvaluatorService.evaluateTurn(anyString(), anyString(), anyString(), any()))
-                .thenReturn(new AnswerEvaluatorService.EvaluationOutcome(false, ""));
+        when(answerEvaluatorService.snapshotLastAssistant(anyString())).thenReturn(null);
         when(answerEvaluatorService.countScored(anyString())).thenReturn(0);
         when(chatMemory.get(anyString())).thenReturn(List.of());
         // 渲染类默认桩：真实实现契约是"降级返回空串、绝不返回 null"（mock 默认返回 null 会伪装出 NPE）；
@@ -123,8 +122,9 @@ class StreamingPipelineBuildChatMessagesTest {
 
             assertTrue(system.contains("本场面试已经结束"), "应注入 FINISHED_PROMPT");
             verify(interviewPlanService, never()).ensurePlan(anyString(), anyString(), anyString());
+            verify(answerEvaluatorService, never()).snapshotLastAssistant(anyString());
             verify(answerEvaluatorService, never())
-                    .evaluateTurn(anyString(), anyString(), anyString(), any());
+                    .evaluateTurnAsync(anyString(), anyString(), anyString(), any(), any());
             assertTrue(messages.get(messages.size() - 1) instanceof UserMessage, "本轮消息仍在末位");
         }
 
@@ -139,8 +139,7 @@ class StreamingPipelineBuildChatMessagesTest {
             assertTrue(system.contains("本场面试已经结束"));
             assertFalse(system.contains("【本场卷子】"), "已结束不再注入卷子");
             verify(interviewPlanService, never()).loadPlan(anyString());
-            verify(answerEvaluatorService, never())
-                    .evaluateTurn(anyString(), anyString(), anyString(), any());
+            verify(answerEvaluatorService, never()).snapshotLastAssistant(anyString());
         }
     }
 
@@ -149,19 +148,22 @@ class StreamingPipelineBuildChatMessagesTest {
     class 进行中 {
 
         @Test
-        @DisplayName("资料模式：不注入结束提示；计划与评估照常（原行为不变）；不调 RAG")
+        @DisplayName("资料模式：计划照常注入；评分异步派发（不阻塞、不注入点评）；不调 RAG")
         void 资料模式原行为不变() {
             when(lifecycleService.loadSession(SESSION_ID))
                     .thenReturn(Optional.of(session(InterviewSession.STATUS_IN_PROGRESS, InterviewSession.MODE_MATERIAL)));
             InterviewPlan plan = new InterviewPlan();
             when(interviewPlanService.ensurePlan(anyString(), anyString(), anyString())).thenReturn(plan);
             when(interviewPlanService.renderPlan(plan)).thenReturn("【面试计划】Java 并发");
+            when(answerEvaluatorService.snapshotLastAssistant(SESSION_ID)).thenReturn("上一题：什么是线程池？");
 
             String system = systemTexts(support.buildChatMessages("线程池核心参数有哪些", SESSION_ID, CANDIDATE_ID));
 
             assertFalse(system.contains("本场面试已经结束"));
             assertTrue(system.contains("【面试计划】"), "进行中的会话计划照常注入");
-            verify(answerEvaluatorService).evaluateTurn(anyString(), anyString(), anyString(), any());
+            assertFalse(system.contains("【上一题评估】"), "点评不再注入，由面试官自行产出");
+            verify(answerEvaluatorService).evaluateTurnAsync(
+                    eq("线程池核心参数有哪些"), eq(SESSION_ID), eq(CANDIDATE_ID), eq(plan), eq("上一题：什么是线程池？"));
         }
 
         @Test
@@ -192,9 +194,11 @@ class StreamingPipelineBuildChatMessagesTest {
             assertTrue(system.contains("【本场卷子】"), "知识库模式注入卷子");
             assertTrue(system.contains("【本场模式】"), "注入模式纪律覆盖（不追问）");
             assertFalse(system.contains("【面试计划】"));
+            assertFalse(system.contains("【上一题评估】"), "点评不再注入");
             verify(interviewPlanService).renderPaper(plan, 4);
             verify(interviewPlanService, never()).ensurePlan(anyString(), anyString(), anyString());
-            verify(answerEvaluatorService).evaluateTurn(anyString(), anyString(), anyString(), any());
+            verify(answerEvaluatorService).evaluateTurnAsync(
+                    eq("下一题"), eq(SESSION_ID), eq(CANDIDATE_ID), eq(plan), any());
         }
 
         @Test

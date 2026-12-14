@@ -181,20 +181,17 @@ public abstract class StreamingPipelineSupport {
             messages.add(new SystemMessage(extraContext));
         }
 
-        // ②b 会话内评估（阶段 5.3 验收修复）：评估"上一问 + 本轮消息"。仅进行中的面试执行——
-        // 已结束的会话不再产生新作答，评估（含落库）跳过（见上方状态分叉注释）。
-        // 为什么挂在这条公共装配点上：面试官在两条编排路径（语义路由 / 资料流水线）里都是
-        // 作为【子图】运行的，不会流经 InterviewAssistant.chat() 里的评估步骤——
-        // 验收实测踩中：普通面试（无资料会话）每轮都走语义路由，评估从未触发、评分从未落库。
-        // 作答 → 代码侧落库 score_record + 注入【上一题评估】；非作答/失败 → 空注入不影响流程。
-        // 与 InterviewAssistant.chat() 的评估不重复：chat() 只在直连路径（复用快路径）被调用，
-        // 那条路径不经本方法，二者互斥覆盖全部入口。
+        // ②b 后台异步评分（2026-12-14 异步化改造）：评估"上一问 + 本轮消息"，但不再阻塞出题、
+        // 不再注入【上一题评估】——点评改由面试官基于对话历史自行产出（见 SYSTEM_PROMPT 第 3 条）。
+        // 评分只做结构化落库，供报告/薄弱点/知识库进度使用；LLM 调用丢到虚拟线程异步执行。
+        //
+        // ⚠️ 时序红线：上一问必须【同步快照】后再派发异步任务。本方法在 agent.streamMessages 之前
+        // 执行，此刻 chatMemory 里还是上一轮对话；若让异步线程稍后自己读 chatMemory，主流程的
+        // streamAssistantAnswers 在正常结束时已写回本轮新题——异步会把新题误当"上一问"评分。
+        // 仅进行中的会话评估：已结束的会话不再产生新作答（见上方状态分叉注释）。
         if (!finished) {
-            AnswerEvaluatorService.EvaluationOutcome evaluation =
-                    answerEvaluatorService.evaluateTurn(userMessage, sessionId, candidateId, plan);
-            if (!evaluation.injectionText().isBlank()) {
-                messages.add(new SystemMessage(evaluation.injectionText()));
-            }
+            String questionSnapshot = answerEvaluatorService.snapshotLastAssistant(sessionId);
+            answerEvaluatorService.evaluateTurnAsync(userMessage, sessionId, candidateId, plan, questionSnapshot);
         }
 
         messages.addAll(chatMemory.get(sessionId));

@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, computed } from 'vue'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { isAllowedQuestionFile } from '@/api/knowledgeBase'
-import { generateQuestions, listDrafts, enableDrafts, discardDrafts } from '@/api/rag'
-import type { KnowledgeBaseDto, GeneratedQuestionDto, KnowledgeSourceType } from '@/types'
+import type { KnowledgeBaseDto, KnowledgeSourceType } from '@/types'
 
 /**
- * 知识库管理页（RAG 回归后）：
- *   两种建库模式——题目清单（解析成题，原行为）/ 知识文档（向量化，之后 LLM 生成题目）；
- *   列表 / 删除 / 题目预览 / 草稿确认（生成后逐条预览，启用才进组卷）。
+ * 知识库管理页：
+ *   两种建库模式——题目清单（解析成题，面试直接组卷）/ 知识文档（向量化，面试入场时按文档随机生成题）；
+ *   列表（按类型分组）/ 删除 / 题目清单预览 / 知识文档入口（知识问答在 RagChat 页）。
  */
 const knowledgeStore = useKnowledgeStore()
 
@@ -90,63 +89,17 @@ function togglePreview(kb: KnowledgeBaseDto) {
   }
 }
 
-// ===== LLM 生成题目 + 草稿确认（VECTOR 知识库）=====
-const generatingKb = ref<number | null>(null)
-const genCount = ref<Record<number, number>>({})
-const genFocus = ref<Record<number, string>>({})
-const genError = ref<Record<number, string>>({})
-/** 展开草稿面板的 kbId → 草稿列表 */
-const draftsOpen = ref<Record<number, boolean>>({})
-const drafts = ref<Record<number, GeneratedQuestionDto[]>>({})
-
-async function generateFor(kb: KnowledgeBaseDto) {
-  generatingKb.value = kb.id
-  genError.value[kb.id] = ''
-  try {
-    const result = await generateQuestions(kb.id, genCount.value[kb.id] ?? 10, genFocus.value[kb.id])
-    drafts.value[kb.id] = result.questions
-    draftsOpen.value[kb.id] = true
-    await knowledgeStore.loadBases()
-  } catch (e) {
-    genError.value[kb.id] = (e as Error).message
-  } finally {
-    generatingKb.value = null
-  }
-}
-
-async function toggleDrafts(kb: KnowledgeBaseDto) {
-  draftsOpen.value[kb.id] = !draftsOpen.value[kb.id]
-  if (draftsOpen.value[kb.id] && !drafts.value[kb.id]) {
-    try {
-      drafts.value[kb.id] = await listDrafts(kb.id)
-    } catch (e) {
-      genError.value[kb.id] = (e as Error).message
-    }
-  }
-}
-
-async function confirmDrafts(kb: KnowledgeBaseDto, ids?: number[]) {
-  try {
-    const n = await enableDrafts(kb.id, ids)
-    genError.value[kb.id] = ''
-    drafts.value[kb.id] = await listDrafts(kb.id)
-    await knowledgeStore.loadBases()
-    alert(`已启用 ${n} 道题目，现在可以用于组卷了。`)
-  } catch (e) {
-    genError.value[kb.id] = (e as Error).message
-  }
-}
-
-async function dropDrafts(kb: KnowledgeBaseDto, ids?: number[]) {
-  if (!window.confirm(ids?.length ? `确认丢弃选中的 ${ids.length} 道草稿？` : '确认丢弃该库全部草稿题？')) return
-  try {
-    const n = await discardDrafts(kb.id, ids)
-    drafts.value[kb.id] = await listDrafts(kb.id)
-    await knowledgeStore.loadBases()
-    alert(`已丢弃 ${n} 道草稿题。`)
-  } catch (e) {
-    genError.value[kb.id] = (e as Error).message
-  }
+// 两种库能力不同，列表分开显示：PARSED=题目清单（预览题目），VECTOR=知识文档（知识问答）
+// sourceType 为空的存量库按 PARSED 处理（历史库都是题目清单）
+const parsedBases = computed(() => knowledgeStore.bases.filter((kb) => kb.sourceType !== 'VECTOR'))
+const vectorBases = computed(() => knowledgeStore.bases.filter((kb) => kb.sourceType === 'VECTOR'))
+// 题目清单在前、知识文档在后，便于分组标题插入
+const sortedBases = computed(() => [...parsedBases.value, ...vectorBases.value])
+/** 当前卡片是否是某组的第一个（用来在它前面插入分组标题） */
+function isGroupFirst(kb: KnowledgeBaseDto, index: number): boolean {
+  const list = sortedBases.value
+  if (index === 0) return true
+  return list[index - 1].sourceType !== kb.sourceType
 }
 
 function fmtDate(iso: string): string {
@@ -232,14 +185,21 @@ function fmtDate(iso: string): string {
       </div>
 
       <div v-else class="kb-list">
-        <div v-for="kb in knowledgeStore.bases" :key="kb.id" class="paper-card kb-card">
+        <template v-for="(kb, i) in sortedBases" :key="kb.id">
+          <div v-if="isGroupFirst(kb, i)" class="kb-group-title">
+            <span class="group-mark">{{ kb.sourceType === 'VECTOR' ? '文' : '题' }}</span>
+            {{ kb.sourceType === 'VECTOR' ? '知识文档 · 用于知识问答与 AI 生成题目' : '题目清单 · 用于知识库面试组卷' }}
+          </div>
+          <div class="paper-card kb-card">
           <div class="kb-head">
-            <span class="kb-badge">题库</span>
+            <span class="kb-badge" :class="{ vector: kb.sourceType === 'VECTOR' }">{{ kb.sourceType === 'VECTOR' ? '文档' : '题库' }}</span>
             <span class="kb-name" :title="kb.name">{{ kb.name }}</span>
-            <span class="kb-count">{{ kb.questionCount }} 题</span>
+            <span class="kb-count">{{ kb.sourceType === 'VECTOR' ? `${kb.chunkCount ?? 0} 块` : `${kb.questionCount} 题` }}</span>
             <span class="kb-actions">
-              <RouterLink :to="{ name: 'rag', query: { kbId: String(kb.id) } }" class="btn small">知识问答</RouterLink>
-              <button class="btn small" @click="togglePreview(kb)">
+              <!-- 仅知识文档有知识问答；题目清单没有向量片段，问答无意义 -->
+              <RouterLink v-if="kb.sourceType === 'VECTOR'" :to="{ name: 'rag', query: { kbId: String(kb.id) } }" class="btn small">知识问答</RouterLink>
+              <!-- 仅题目清单有题目预览；知识文档在模拟面试入场时按文档随机生成 -->
+              <button v-if="kb.sourceType !== 'VECTOR'" class="btn small" @click="togglePreview(kb)">
                 {{ expanded[kb.id] ? '收起题目' : '预览题目' }}
               </button>
               <button class="btn small danger" :disabled="deletingId === kb.id" @click="removeKb(kb)">
@@ -249,6 +209,7 @@ function fmtDate(iso: string): string {
           </div>
           <div class="kb-meta">
             <span v-if="kb.description" class="kb-desc" :title="kb.description">{{ kb.description }}</span>
+            <span v-if="kb.sourceType === 'VECTOR'" class="kb-dist">已向量化 {{ kb.chunkCount ?? 0 }} 块 · 面试时随机出题</span>
             <span v-if="distributionLabel(kb)" class="kb-dist">{{ distributionLabel(kb) }}</span>
             <span class="kb-src">
               {{ kb.sourceFileName ?? '未知来源' }} · {{ fmtDate(kb.createdAt) }}
@@ -269,58 +230,14 @@ function fmtDate(iso: string): string {
               </li>
             </ol>
           </div>
-
-          <!-- LLM 生成题目 + 草稿确认（仅知识文档库） -->
-          <div v-if="kb.sourceType === 'VECTOR'" class="rag-panel">
-            <div class="rag-head">
-              <strong>AI 生成题目</strong>
-              <span class="rag-chunks">已向量化 {{ kb.chunkCount ?? 0 }} 块</span>
-            </div>
-            <div class="rag-form">
-              <input v-model.number="genCount[kb.id]" class="gen-input" type="number" min="1" max="30" placeholder="生成题数（默认 10）" />
-              <input v-model="genFocus[kb.id]" class="gen-focus" type="text" maxlength="64" placeholder="关注方向（可选，如：并发）" />
-              <button class="btn small ink" :disabled="generatingKb === kb.id" @click="generateFor(kb)">
-                {{ generatingKb === kb.id ? '生成中…' : '生成题目' }}
-              </button>
-              <button class="btn small" @click="toggleDrafts(kb)">
-                {{ draftsOpen[kb.id] ? '收起草稿' : `草稿（${drafts[kb.id]?.length ?? 0}）` }}
-              </button>
-            </div>
-            <p v-if="genError[kb.id]" class="form-err">{{ genError[kb.id] }}</p>
-
-            <div v-if="draftsOpen[kb.id]" class="draft-box">
-              <div v-if="!drafts[kb.id]?.length" class="loading">暂无待确认草稿</div>
-              <template v-else>
-                <div class="draft-toolbar">
-                  <button class="btn small ink" @click="confirmDrafts(kb)">全部启用</button>
-                  <button class="btn small danger" @click="dropDrafts(kb)">全部丢弃</button>
-                </div>
-                <div v-for="q in drafts[kb.id]" :key="q.id" class="draft-item">
-                  <div class="draft-stem">
-                    <span class="q-seq">{{ q.seq }}</span>
-                    <span class="q-diff" :class="'diff-' + (q.difficulty || 'MEDIUM').toLowerCase()">{{ q.difficulty }}</span>
-                    <span v-if="q.category" class="q-cat">{{ q.category }}</span>
-                    <span class="q-text">{{ q.stem }}</span>
-                  </div>
-                  <div class="q-answer">参考答案：{{ q.referenceAnswer }}</div>
-                  <div v-if="q.keyPoints" class="q-extra">关键点：{{ q.keyPoints }}</div>
-                  <div v-if="q.scoringCriteria" class="q-extra">评分标准：{{ q.scoringCriteria }}</div>
-                  <div v-if="q.followUps" class="q-extra">追问：{{ q.followUps }}</div>
-                  <div class="draft-actions">
-                    <button class="btn small ink" @click="confirmDrafts(kb, [q.id])">启用</button>
-                    <button class="btn small danger" @click="dropDrafts(kb, [q.id])">丢弃</button>
-                  </div>
-                </div>
-              </template>
-            </div>
           </div>
-        </div>
+        </template>
       </div>
 
       <div class="tip">
         <div class="tip-title">备注 · REMARKS</div>
         <p>
-          题库面试（背题自检）在「面试对话」入场时选择模式「知识库面试」并指定题库与题数；
+          题库面试（背题自检）在「模拟面试」入场时选择模式「知识库面试」并指定题库与题数；
           组卷从该库随机抽题，每场面试一张固定卷子。删除知识库不影响历史面试与报告。
         </p>
       </div>
@@ -459,6 +376,29 @@ function fmtDate(iso: string): string {
   flex-direction: column;
   gap: 14px;
 }
+.kb-group-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 10px;
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--ink);
+}
+.kb-group-title .group-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  font-family: var(--serif);
+  font-size: 12px;
+  color: #fff;
+  background: var(--cinnabar);
+  border-radius: 5px;
+}
 .kb-card {
   padding: 14px 20px;
 }
@@ -476,6 +416,10 @@ function fmtDate(iso: string): string {
   border-radius: 3px;
   padding: 1px 5px;
   flex-shrink: 0;
+}
+.kb-badge.vector {
+  color: var(--ink-blue);
+  border-color: var(--ink-blue);
 }
 .kb-name {
   font-family: var(--serif);

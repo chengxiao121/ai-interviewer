@@ -66,12 +66,6 @@ function onStart(entry: InterviewEntry) {
   chatStore.startInterview(entry)
 }
 
-// 开场示例问题，点击即开始（入场完成后可见）
-const starters = [
-  { tag: 'JAVA', text: '来一道 Java 并发题' },
-  { tag: 'REDIS', text: '追问一下 Redis 缓存三大问题' },
-  { tag: 'HR', text: '开始一轮 HR 面模拟' },
-]
 </script>
 
 <template>
@@ -79,17 +73,16 @@ const starters = [
     <header class="page-head">
       <div class="title-block">
         <p class="eyebrow">{{ isFinished ? 'FINISHED · 面试已结束' : 'LIVE · 面试进行中' }}</p>
-        <h2>面试对话</h2>
+        <h2>模拟面试</h2>
       </div>
       <div class="head-tags">
         <!-- 模式标签（阶段 12）：入场绑定后不可切换，头部只展示不提供切换 -->
         <span v-if="chatStore.sessionMode" class="mode-tag" :class="{ kb: chatStore.sessionMode === 'KNOWLEDGE' }">
           {{ chatStore.sessionMode === 'KNOWLEDGE' ? '题库面试' : '资料面试' }}
         </span>
-        <span v-if="chatStore.candidateName" class="candidate-tag" title="候选人">
+        <span v-if="chatStore.candidateName" class="candidate-tag" title="当前练习者">
           {{ chatStore.candidateName }}
         </span>
-        <span class="session-tag" :title="chatStore.sessionId">NO. {{ chatStore.sessionId }}</span>
         <!-- 报告入口（阶段 11 门禁）：仅已结束的会话可见 -->
         <button
           v-if="chatStore.sessionId && isFinished"
@@ -124,20 +117,8 @@ const starters = [
       </template>
       <EntryForm v-else-if="chatStore.entryNeeded" @start="onStart" />
       <div v-else class="welcome">
-        <h3>入场完成，面试官已就位</h3>
-        <p class="sub">候选人：{{ chatStore.candidateName }}。说出你的方向，或从下面的推荐问题开始。</p>
-        <div class="starters">
-          <button
-            v-for="s in starters"
-            :key="s.tag"
-            class="starter"
-            @click="onSend(s.text)"
-          >
-            <span class="tag">{{ s.tag }}</span>
-            <span class="text">{{ s.text }}</span>
-          </button>
-        </div>
-        <p class="hint">Enter 发送 · Shift + Enter 换行 · 可随时「停止」打断面试官</p>
+        <h3>面试官准备中…</h3>
+        <p class="sub">正在为你生成第一道面试题，请稍候。</p>
       </div>
     </div>
 
@@ -193,17 +174,6 @@ const starters = [
   border: 1.5px solid var(--cinnabar);
   border-radius: 4px;
   padding: 3px 10px;
-}
-.session-tag {
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  color: var(--ink-soft);
-  max-width: 300px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding-bottom: 3px;
 }
 .report-entry {
   appearance: none;
@@ -271,57 +241,6 @@ const starters = [
   letter-spacing: 0.04em;
   animation: rise 0.5s ease 0.16s both;
 }
-.starters {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: 100%;
-  animation: rise 0.5s ease 0.24s both;
-}
-.starter {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  padding: 13px 18px;
-  background: var(--paper-raise);
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
-}
-.starter:hover {
-  border-color: var(--mint);
-  transform: translateX(4px);
-  box-shadow: 0 3px 12px rgba(63, 157, 116, 0.16);
-}
-.starter .tag {
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.18em;
-  color: var(--cinnabar);
-  border: 1px solid rgba(176, 58, 43, 0.4);
-  padding: 3px 7px;
-  border-radius: 3px;
-  flex-shrink: 0;
-}
-.starter .text {
-  font-family: var(--kai);
-  font-size: 15.5px;
-  color: var(--ink);
-  letter-spacing: 0.03em;
-}
-.hint {
-  margin: 26px 0 0;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  color: var(--ink-soft);
-  animation: rise 0.5s ease 0.32s both;
-}
-
 /* 错误提示条 */
 .error-bar {
   margin: 0 32px;

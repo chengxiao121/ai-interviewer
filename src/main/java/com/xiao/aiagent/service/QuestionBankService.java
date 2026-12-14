@@ -252,7 +252,12 @@ public class QuestionBankService {
             if (!QuestionBankItem.STATUS_ACTIVE.equals(q.getStatus())) {
                 continue;
             }
-            distribution.merge(q.getCategory(), 1, Integer::sum);
+            // 分类为空不能进 Map：Jackson 序列化 null key 直接 500（JSON 规范不允许）。
+            // 来源：题库文档缺 ## 分类标题（如 docx 抽文本后 ## 丢失）→ 题目 category 为 null。
+            // 统一归到"未分类"，建库与列表都不再炸；分类本身仍保留 null 在题目记录里。
+            String category = (q.getCategory() == null || q.getCategory().isBlank())
+                    ? "未分类" : q.getCategory();
+            distribution.merge(category, 1, Integer::sum);
         }
         return new KnowledgeBaseDto(kb.getId(), kb.getName(), kb.getDescription(),
                 distribution.values().stream().mapToInt(Integer::intValue).sum(),

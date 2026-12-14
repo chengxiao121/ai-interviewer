@@ -121,6 +121,18 @@ public abstract class ProfileAnalyzerAgent {
      * @param sessionId   会话 id，作为 threadId 传给 RunnableConfig（工具落库时经 SessionKeys 取根会话）
      */
     public void analyze(String userMessage, String sessionId) {
+        analyze(userMessage, sessionId, null);
+    }
+
+    /**
+     * 分析入口（上传即分析扩展）：多带一个 materialId，写入 config metadata，
+     * 让 saveMaterialProfile 工具把画像按资料归属落库（material_id 列）。
+     * sessionId 仍作 threadId——上传即分析时它可以是资料 id 或临时键，只影响落库的会话列；
+     * 真正给面试官取数靠 begin 入场时按 materialId 查询 + 投影到会话。
+     *
+     * @param materialId 归属资料 id；null = 旧链路（按会话归属，画像 material_id 为空）
+     */
+    public void analyze(String userMessage, String sessionId, String materialId) {
 
         // 组装初始消息：系统提示 + 用户消息（分析是一次性任务，不需要注入历史与 RAG）
         List<Message> messages = new ArrayList<>();
@@ -128,7 +140,12 @@ public abstract class ProfileAnalyzerAgent {
         messages.add(new UserMessage(userMessage));
 
         // threadId = sessionId：工具落库时经 SessionKeys 取根会话 id（与 InterviewAssistant 同一套）
-        RunnableConfig config = RunnableConfig.builder().threadId(sessionId).build();
+        // metadata 写入 materialId：工具经 SessionKeys.materialId 读回，画像按资料归属
+        RunnableConfig.Builder configBuilder = RunnableConfig.builder().threadId(sessionId);
+        if (materialId != null) {
+            configBuilder.addMetadata(com.xiao.aiagent.tools.SessionKeys.MATERIAL_ID_KEY, materialId);
+        }
+        RunnableConfig config = configBuilder.build();
 
         log.info("分析 Agent 启动：sessionId={}, message={}", sessionId,
                 userMessage.length() > 80 ? userMessage.substring(0, 80) + "..." : userMessage);

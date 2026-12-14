@@ -106,6 +106,26 @@ class QuestionBankServiceTest {
         }
 
         @Test
+        @DisplayName("无 ## 分类标题（docx 抽文本形态）→ category=null 归「未分类」，DTO 序列化不炸")
+        void 无分类标题() {
+            String noCategoryDoc = """
+                    一、基础概念
+                    【考点】什么是 Agent？
+                    【参考答案】能自主规划调用工具完成多步任务的智能体。
+
+                    【考点】什么是 ReAct？
+                    【参考答案】思考与行动交替的循环模式。
+                    """;
+            CreateKnowledgeBaseResult result =
+                    service.create("Agent题库", "", "agent.docx", noCategoryDoc);
+
+            KnowledgeBaseDto dto = result.knowledgeBase();
+            assertEquals(2, result.parsedCount());
+            assertEquals(2, dto.categoryDistribution().get("未分类"));
+            assertTrue(dto.categoryDistribution().keySet().stream().noneMatch(k -> k == null));
+        }
+
+        @Test
         @DisplayName("重名知识库 → 400 明确拒绝，不覆盖已有库")
         void 重名拒绝() {
             when(kbRepository.findByName("Java 题库")).thenReturn(Optional.of(new KnowledgeBase()));

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { chatSse } from '@/api/assistant'
+import { chatSse, beginSse } from '@/api/assistant'
 import { getInterviewSession, finishInterviewSession } from '@/api/interview'
 import type { ChatMessage, HistoryMessageDto, InterviewMode, SessionStatus } from '@/types'
 
@@ -16,7 +16,7 @@ export interface InterviewEntry {
   /** 知识库模式：绑定题库 id 与名称（气泡 📚 前缀展示用） */
   kbId?: number
   kbName?: string
-  /** 知识库模式：组卷题数（缺省由后端取 20） */
+  /** 知识库模式：组卷题数（缺省由后端取 5） */
   questionCount?: number
 }
 
@@ -41,8 +41,6 @@ const sessionId = ref<string>(generateSessionId())
   const entryNeeded = ref(true)
   /** 当前会话候选人姓名（展示用，入场时填写或从绑定恢复） */
   const candidateName = ref('')
-  /** 待发送的入场信息（入场完成 → 首条消息携带；发送成功后清空） */
-  let pendingSetup: InterviewEntry | null = null
 
   // ===== 会话生命周期（阶段 11：结束后不出题、报告才可看）=====
   /** 当前会话状态（'' = 未知/未入场；绑定恢复或结束时更新） */
@@ -50,6 +48,22 @@ const sessionId = ref<string>(generateSessionId())
   // ===== 会话模式（阶段 12：头部标签展示，不可切换）=====
   /** 当前会话模式（'' = 未知/未入场） */
   const sessionMode = ref<InterviewMode | ''>('')
+
+  // ===== 简历库预选（简历库页选简历 → 入场表单带入）=====
+  /** 从简历库选中的简历；EntryForm 挂载时读它预选，消费后由 EntryForm 清空 */
+  const presetResume = ref<{ id: string; fileName: string } | null>(null)
+  function setPresetResume(id: string, fileName: string) {
+    presetResume.value = { id, fileName }
+  }
+  function consumePresetResume() {
+    const preset = presetResume.value
+    presetResume.value = null
+    return preset
+  }
+  /** 从简历库开新面试：无条件新建会话（那是全新一场，不续当前会话） */
+  function startFreshSession() {
+    newSession()
+  }
 
   /** 是否可发送 */
   const canSend = computed(() => !streaming.value && !entryNeeded.value)
@@ -59,8 +73,6 @@ const sessionId = ref<string>(generateSessionId())
     sessionId.value = sessionIdVal
     messages.value = history.map(normalizeMessage)
     error.value = ''
-    // 待发入场信息属于"准备新开的那场"，切走即作废，防止串到别的会话
-    pendingSetup = null
     // 有历史消息的会话一定已入场（简历必传是服务端强制的）
     entryNeeded.value = false
   }
@@ -70,8 +82,6 @@ const sessionId = ref<string>(generateSessionId())
    * 有绑定 → 恢复候选人展示、不需要入场；无绑定 → 需要重新入场。
    */
   async function applyBinding(sessionIdVal: string) {
-    // 同 loadHistory：待发入场信息不跨会话存活
-    pendingSetup = null
     const dto = await getInterviewSession(sessionIdVal)
     if (dto) {
       candidateName.value = dto.candidateId
@@ -106,44 +116,64 @@ const sessionId = ref<string>(generateSessionId())
     candidateName.value = ''
     sessionStatus.value = ''
     sessionMode.value = ''
-    pendingSetup = null
   }
 
   /**
-   * 完成入场（EntryForm 提交）：暂存入场信息，聊天页切到"待开始"状态。
-   * 真正的绑定在后端随首轮消息落库；本轮发送失败时入场信息保留，可原样重试。
+   * 完成入场（EntryForm 提交）：调 begin 接口一次性完成绑定 + 首题，流式输出。
+   * 成功后 sessionId 已在后端落绑定，后续 send 只带 sessionId（不带入场信息）。
    */
   function startInterview(setup: InterviewEntry) {
-    pendingSetup = setup
     candidateName.value = setup.candidateName
     entryNeeded.value = false
     sessionMode.value = setup.mode
     error.value = ''
-  }
 
-  /** 首轮气泡的入场前缀：资料模式 📎 资料、知识库模式 📚 题库（仅本地展示） */
-  function entryPrefix(entry: InterviewEntry): string {
-    if (entry.mode === 'KNOWLEDGE') {
-      return `📚 ${entry.kbName ?? '知识库'}${entry.questionCount ? ` · ${entry.questionCount} 题` : ''}`
-    }
-    return entry.materialNames.length > 0 ? `📎 ${entry.materialNames.join('、')}` : ''
+    // 面试官开场：一条 assistant 占位消息，首题流到了就填充
+    const assistantMsg = ref<ChatMessage>({ role: 'assistant', content: '' })
+    messages.value.push(assistantMsg.value)
+    streaming.value = true
+
+    controller = beginSse(
+      {
+        sessionId: sessionId.value,
+        candidateName: setup.candidateName,
+        mode: setup.mode,
+        materialIds: setup.materialIds,
+        kbId: setup.kbId,
+        questionCount: setup.questionCount,
+      },
+      (chunk) => {
+        const last = messages.value[messages.value.length - 1]
+        if (last && last.role === 'assistant') last.content += chunk
+      },
+      () => {
+        streaming.value = false
+        controller = null
+      },
+      (err) => {
+        streaming.value = false
+        controller = null
+        error.value = err.message
+        // 首题流失败：移除空占位；入场信息保留，界面回到入场态可重试
+        const last = messages.value[messages.value.length - 1]
+        if (last && last.role === 'assistant' && last.content === '') {
+          messages.value.pop()
+        }
+        entryNeeded.value = true
+      },
+    )
   }
 
   /**
    * 发送消息：推入 user 消息后流式追加 assistant 消息。
-   * 首条消息（有待发入场信息时）自动携带入场信息（姓名 + 模式 + 资料/题库），发送成功后清空。
+   * 入场已由 begin 完成，本处只发普通对话（无需携带入场信息）。
    * @param text 消息文本
    */
   function send(text: string) {
     const content = text.trim()
     if (!content || streaming.value || entryNeeded.value) return
 
-    // 入场首轮：气泡显示 📎 资料 / 📚 题库 前缀（仅本地展示；后端记忆里只存原话）
-    const entry = pendingSetup
-    const prefix = entry ? entryPrefix(entry) : ''
-    const display = prefix ? `${prefix}\n\n${content}` : content
-    messages.value.push({ role: 'user', content: display })
-    // 占位 assistant 消息，流式追加
+    messages.value.push({ role: 'user', content })
     const assistantMsg = ref<ChatMessage>({ role: 'assistant', content: '' })
     messages.value.push(assistantMsg.value)
 
@@ -154,7 +184,6 @@ const sessionId = ref<string>(generateSessionId())
       content,
       sessionId.value,
       (chunk) => {
-        // 流式追加到最后一条 assistant 消息
         const last = messages.value[messages.value.length - 1]
         if (last && last.role === 'assistant') {
           last.content += chunk
@@ -163,29 +192,16 @@ const sessionId = ref<string>(generateSessionId())
       () => {
         streaming.value = false
         controller = null
-        // 绑定已落库，入场信息使命完成
-        pendingSetup = null
       },
       (err) => {
         streaming.value = false
         controller = null
         error.value = err.message
-        // 失败时若 assistant 占位仍为空，移除占位；入场信息保留以便修正后重试
         const last = messages.value[messages.value.length - 1]
         if (last && last.role === 'assistant' && last.content === '') {
           messages.value.pop()
         }
       },
-      entry
-        ? {
-            candidateName: entry.candidateName,
-            materialIds: entry.materialIds,
-            mode: entry.mode,
-            ...(entry.mode === 'KNOWLEDGE' && entry.kbId
-              ? { kbId: entry.kbId, ...(entry.questionCount ? { questionCount: entry.questionCount } : {}) }
-              : {}),
-          }
-        : undefined,
     )
   }
 
@@ -208,6 +224,10 @@ const sessionId = ref<string>(generateSessionId())
     candidateName,
     sessionStatus,
     sessionMode,
+    presetResume,
+    setPresetResume,
+    consumePresetResume,
+    startFreshSession,
     loadHistory,
     applyBinding,
     finishInterview,

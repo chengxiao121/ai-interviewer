@@ -46,6 +46,40 @@ export function chatSse(
   })
 }
 
+/**
+ * 入场即开面（2026-12-14）：点击「开始面试」一次性完成绑定 + 画像投影 + 计划 + 首题。
+ * 首题通过 SSE 流式返回，与 chatSse 用法一致，返回 AbortController 可中断。
+ */
+export function beginSse(
+  payload: {
+    sessionId: string
+    candidateName: string
+    mode: InterviewMode
+    materialIds?: string[]
+    kbId?: number
+    questionCount?: number
+  },
+  onChunk: (text: string) => void,
+  onDone?: () => void,
+  onError?: (err: Error) => void,
+): AbortController {
+  return postSse({
+    url: sseUrl('/assistant/begin'),
+    body: {
+      userMessage: '',
+      sessionId: payload.sessionId,
+      candidateName: payload.candidateName,
+      mode: payload.mode,
+      ...(payload.materialIds && payload.materialIds.length > 0 ? { materialIds: payload.materialIds } : {}),
+      ...(payload.kbId ? { kbId: payload.kbId } : {}),
+      ...(payload.questionCount ? { questionCount: payload.questionCount } : {}),
+    },
+    onChunk,
+    onDone,
+    onError,
+  })
+}
+
 /** 列出所有会话 id */
 export function listSessions(): Promise<string[]> {
   return getJson<string[]>('/assistant/memory')

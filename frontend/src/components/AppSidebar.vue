@@ -6,8 +6,9 @@ const route = useRoute()
 const chatStore = useChatStore()
 
 const nav = [
-  { name: 'chat', label: '面试对话', en: 'INTERVIEW', path: '/chat' },
+  { name: 'chat', label: '模拟面试', en: 'MOCK INTERVIEW', path: '/chat' },
   { name: 'sessions', label: '会话管理', en: 'SESSIONS', path: '/sessions' },
+  { name: 'resumes', label: '简历库', en: 'RESUMES', path: '/resumes' },
   { name: 'knowledge', label: '知识库', en: 'KNOWLEDGE', path: '/knowledge' },
   { name: 'rag', label: '知识问答', en: 'RAG CHAT', path: '/rag' },
 ]
@@ -40,12 +41,12 @@ const nav = [
     </nav>
 
     <div class="session-info">
-      <div class="label">当前会话 · SESSION</div>
+      <div class="label">当前练习者 · CANDIDATE</div>
       <div v-if="chatStore.candidateName" class="candidate-row">
-        <span class="cand-badge">候选人</span>
+        <span class="cand-badge">姓名</span>
         <span class="cand-name" :title="chatStore.candidateName">{{ chatStore.candidateName }}</span>
       </div>
-      <div class="session-id" :title="chatStore.sessionId">{{ chatStore.sessionId }}</div>
+      <div v-else class="cand-empty">尚未入场</div>
       <button class="btn-new" @click="chatStore.newSession()">＋ 新面试</button>
     </div>
   </aside>
@@ -191,18 +192,10 @@ const nav = [
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.session-id {
-  font-family: var(--mono);
-  font-size: 11px;
+.cand-empty {
+  font-family: var(--sans);
+  font-size: 13px;
   color: var(--ink-soft);
-  word-break: break-all;
-  max-height: 44px;
-  overflow: hidden;
-  line-height: 1.5;
-  padding: 8px 10px;
-  background: var(--paper);
-  border: 1px solid var(--rule);
-  border-radius: 10px;
   margin-bottom: 12px;
 }
 .btn-new {

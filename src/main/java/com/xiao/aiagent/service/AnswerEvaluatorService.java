@@ -22,6 +22,9 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 答案评估服务（阶段 5.3 新增）——会话内评估闭环的发动机。
@@ -61,6 +64,13 @@ public class AnswerEvaluatorService {
     private static final int MAX_TOPIC_COL_LEN = 64;
     /** 无法归入计划词表时的 topic 前缀（报告按此前缀识别"计划外考点"） */
     private static final String OUT_OF_PLAN_PREFIX = "计划外";
+
+    /** 后台评估专用执行器（固定 4 线程）：评分不阻塞面试官出题，只做结构化落库 */
+    private final ExecutorService evaluationExecutor = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "async-evaluator");
+        t.setDaemon(true);   // 守护线程：应用关闭不因未完成的评估任务而挂住
+        return t;
+    });
 
     /**
      * 评估 prompt——评分标准从面试官 SYSTEM_PROMPT 迁移至此（评分职责唯一归属）。
@@ -126,8 +136,10 @@ public class AnswerEvaluatorService {
     }
 
     /**
+     * [同步评估入口：生产链路已改走 evaluateTurnAsync，本方法保留作逻辑基准与单测驱动]
      * 评估本轮回答：是作答 → 评分落库并返回注入文本；否则/失败 → 空结果（面试不阻塞）。
-     * 必须在面试官出题【之前】调用（评估结论要影响本题的难度与方向，见 InterviewAssistant.chat 时序）。
+     * 与异步版共用同一套评估口径（prompt/门控/词表/幂等），差异仅在同步返回注入文本——
+     * 历史调用方（阶段 5.3 的同步注入链路）与并发兜底单测经此入口驱动。
      *
      * @param userMessage 候选人本轮消息（即"本轮回答"）
      * @param sessionId   会话 id（短期窗口取上一问 / 评分落库归属）
@@ -176,6 +188,86 @@ public class AnswerEvaluatorService {
         // 降级：评估是增强项不是阻塞项——失败只丢本次评分，面试照常（计划文档 §8.1）
         log.warn("答案评估最终失败，本轮不评分不注入：sessionId={}", sessionId);
         return new EvaluationOutcome(false, "");
+    }
+
+    /**
+     * 后台异步评估（2026-12-14 异步化改造）——面试官出题不再等待评分 LLM。
+     *
+     * 与同步版 evaluateTurn 的区别：
+     *   1. 不阻塞：LLM 调用 + 落库丢到虚拟线程，调用方立即返回；
+     *   2. 不产出注入文本：点评由面试官基于对话历史自行产出，本服务只负责结构化评分落库；
+     *   3. 上一问由调用方【同步快照】传入——异步线程绝不能再读 chatMemory：
+     *      主流程在正常结束时会把本轮新题写回窗口，异步若晚于写回执行，会误把新题当"上一问"评分。
+     *
+     * 失败降级：异步任务吞掉所有异常只记日志（面试不阻塞、无返回值可传）。评分是增强项，
+     * 落库失败只丢本次评分，报告/薄弱点少一条，不影响面试进行。
+     *
+     * @param questionSnapshot 同步阶段捕获的"上一问"原文（可为 null = 首轮，直接跳过）
+     */
+    public void evaluateTurnAsync(String userMessage, String sessionId, String candidateId,
+                                  InterviewPlan plan, String questionSnapshot) {
+        if (questionSnapshot == null) {
+            return;   // 首轮无"上一问"，无从评估（与同步版同一判据）
+        }
+        CompletableFuture.runAsync(() -> {
+            try {
+                doEvaluateForPersistence(userMessage, sessionId, candidateId, plan, questionSnapshot);
+            } catch (Exception e) {
+                log.warn("后台评分失败（不影响面试）：sessionId={}, {}", sessionId, e.getMessage());
+            }
+        }, evaluationExecutor);
+    }
+
+    /** 释放后台评估线程（应用关闭时由 Spring 调用 @PreDestroy） */
+    @jakarta.annotation.PreDestroy
+    public void shutdown() {
+        evaluationExecutor.shutdownNow();
+    }
+
+    /** 同步快照"上一问"：供调用方在异步派发前取，避免异步线程读到写回后的新题 */
+    public String snapshotLastAssistant(String sessionId) {
+        return findLastAssistantMessage(sessionId);
+    }
+
+    /**
+     * 异步版评估核心：复用同步版的判定/归类/落库逻辑，但只落库、不构建注入文本。
+     * 与 evaluateTurn 的差异仅在"是否返回注入文本"，评估口径（prompt/门控/词表/幂等）完全一致。
+     */
+    private void doEvaluateForPersistence(String userMessage, String sessionId, String candidateId,
+                                          InterviewPlan plan, String questionSnapshot) {
+        List<PlanTopic> vocabulary = plan == null
+                ? List.of()
+                : interviewPlanService.parseTopics(plan.getTopicsJson());
+        String input = "【考点词表】" + (vocabulary.isEmpty()
+                ? "（本场无计划，按回答内容自由归类考点）"
+                : vocabulary.stream().map(PlanTopic::topic).toList())
+                + "\n\n【上一问】\n" + truncateTail(questionSnapshot, MAX_QUESTION_PROMPT_LEN)
+                + "\n\n【本轮回答】\n" + truncateHead(userMessage, MAX_ANSWER_PROMPT_LEN);
+
+        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            try {
+                Evaluation eval = callEvaluator(input);
+                if (eval == null || !Boolean.TRUE.equals(eval.isAnswer())) {
+                    log.info("后台评估判定非作答，跳过评分：sessionId={}", sessionId);
+                    return;
+                }
+                if (eval.score() == null || eval.topic() == null || eval.topic().isBlank()) {
+                    throw new IllegalStateException("评估输出缺少 score/topic");
+                }
+                String topic = resolveTopic(eval.topic(), vocabulary);
+                String question = eval.question() == null || eval.question().isBlank()
+                        ? truncateHead(questionSnapshot, MAX_QUESTION_COL_LEN)
+                        : truncateHead(eval.question(), MAX_QUESTION_COL_LEN);
+                persist(sessionId, candidateId, topic, question, userMessage, eval);
+                log.info("后台评估落库成功：sessionId={}, candidateId={}, topic={}, score={}",
+                        sessionId, candidateId, topic, eval.score());
+                return;
+            } catch (Exception e) {
+                log.warn("后台答案评估失败（第 {}/{} 次）：sessionId={}, {}",
+                        attempt, MAX_ATTEMPTS, sessionId, e.getMessage());
+            }
+        }
+        log.warn("后台答案评估最终失败，本轮不评分：sessionId={}", sessionId);
     }
 
     /** 从短期窗口取最近一条助手消息（含最新题目；点评+新题混合也交给 LLM 自己提取题目部分） */

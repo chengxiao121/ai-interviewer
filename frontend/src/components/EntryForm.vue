@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue'
-import { listResumes, uploadMaterial, isAllowedMaterialFile } from '@/api/materials'
+import { ref, computed, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { useChatStore } from '@/stores/chat'
+import { uploadMaterial, isAllowedMaterialFile } from '@/api/materials'
 import { listKnowledgeBases } from '@/api/knowledgeBase'
-import type { ResumeMeta, InterviewMode, KnowledgeBaseDto } from '@/types'
+import type { InterviewMode, KnowledgeBaseDto } from '@/types'
 import type { InterviewEntry } from '@/stores/chat'
 
 /**
  * 面试入场表单（阶段 8：简历必传；阶段 12：第一步模式二选一）。
- * 资料面试 → 姓名 + 简历（必填）+ JD（可选）；知识库面试 → 姓名 + 题库（必选）+ 题数（默认 20）。
+ * 资料面试 → 姓名 + 简历（必填）+ JD（可选）；知识库面试 → 姓名 + 题库（必选）+ 题数（默认 5）。
  * 提交后 emit('start')，真正的绑定/组卷由首轮聊天消息在后端落库。
  */
 const emit = defineEmits<{
@@ -20,19 +22,24 @@ const mode = ref<InterviewMode>('MATERIAL')
 // ===== 候选人/练习者姓名（两种模式共用，跨会话薄弱点聚合的身份键）=====
 const candidateName = ref('')
 
-// ===== 简历（必选）：上传新简历为主路径，历史简历库默认收起 =====
-const resumes = ref<ResumeMeta[]>([])
-const resumesLoading = ref(true)
-const loadError = ref('')
-/** 简历库折叠状态（默认收起：避免"每次都是上一份简历"的错觉，也防误点历史项） */
-const libraryOpen = ref(false)
-/** 选中的简历：历史 id 或 刚上传的 id */
+const router = useRouter()
+const chatStore = useChatStore()
+
+// ===== 简历（必选）：上传新简历 或 从简历库选（独立页）=====
+/** 选中的简历：上传的 id 或 简历库带回的 id */
 const selectedResume = ref<{ id: string; fileName: string } | null>(null)
+/** 来源提示：新上传 / 简历库带入 */
+const resumeSource = ref<'upload' | 'library' | ''>('')
+/** 从简历库页选中带回的简历，挂载时消费（消费后 store 清空，不重复带入） */
+const preset = chatStore.consumePresetResume()
+if (preset) {
+  selectedResume.value = preset
+  resumeSource.value = 'library'
+}
 
 const resumeInputRef = ref<HTMLInputElement | null>(null)
 const resumeUploading = ref(false)
 const resumeError = ref('')
-const newResume = ref<{ id: string; fileName: string } | null>(null)
 /** 去重提示：上传了与库中内容相同的简历时说明发生了什么 */
 const dedupHint = ref('')
 
@@ -42,13 +49,13 @@ const jdUploading = ref(false)
 const jdError = ref('')
 const jd = ref<{ id: string; fileName: string } | null>(null)
 
-// ===== 知识库面试（阶段 12）：题库必选 + 题数（默认 20）=====
+// ===== 知识库面试：题库必选 + 题数（默认 5）=====
 const kbList = ref<KnowledgeBaseDto[]>([])
 const kbLoading = ref(false)
 const kbError = ref('')
 /** 选中的知识库（必选；列表为空时引导去题库管理页上传） */
 const selectedKb = ref<KnowledgeBaseDto | null>(null)
-const questionCount = ref<number>(20)
+const questionCount = ref<number>(5)
 
 /** 首次切到知识库模式时懒加载题库列表（避免资料面试用户白请求一次） */
 async function loadKnowledgeBases() {
@@ -75,27 +82,9 @@ const canStart = computed(() => {
   return mode.value === 'KNOWLEDGE' ? selectedKb.value !== null : selectedResume.value !== null
 })
 
-onMounted(loadResumes)
-
-async function loadResumes() {
-  resumesLoading.value = true
-  loadError.value = ''
-  try {
-    resumes.value = await listResumes()
-  } catch (err) {
-    loadError.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    resumesLoading.value = false
-  }
-}
-
-/** 选历史简历（再点一次取消） */
-function pickResume(meta: ResumeMeta) {
-  if (selectedResume.value?.id === meta.materialId) {
-    selectedResume.value = null
-  } else {
-    selectedResume.value = { id: meta.materialId, fileName: meta.fileName }
-  }
+/** 跳到简历库页选简历（选中后带回本页预选） */
+function goLibrary() {
+  router.push('/resumes')
 }
 
 /** 上传新简历（成功后自动选中；与库中内容相同时提示已复用） */
@@ -113,8 +102,8 @@ async function onResumeChosen(e: Event) {
   resumeUploading.value = true
   try {
     const result = await uploadMaterial(file, 'RESUME')
-    newResume.value = { id: result.materialId, fileName: result.fileName }
     selectedResume.value = { id: result.materialId, fileName: result.fileName }
+    resumeSource.value = 'upload'
     if (result.duplicated) {
       dedupHint.value = `库中已有内容相同的简历，已复用该份材料（文件名记为「${result.fileName}」）`
     }
@@ -178,8 +167,7 @@ function start() {
 <template>
   <div class="entry">
     <div class="seal">面</div>
-    <h3>开始一场面试</h3>
-    <p class="sub">先选模式（入场后不可切换）：资料面试按简历深挖，知识库面试按题库背题自检。</p>
+    <h3>准备面试</h3>
 
     <!-- ⓪ 模式二选一（阶段 12：第一步，绑定后不可变） -->
     <div class="mode-cards">
@@ -190,7 +178,7 @@ function start() {
         @click="mode = 'MATERIAL'"
       >
         <span class="mode-name">资料面试</span>
-        <span class="mode-desc">基于简历 + JD 岗位画像，由面试官临场出题深挖</span>
+        <span class="mode-desc">上传简历与岗位JD，面试官进行出题，追问，贴近真实面试</span>
       </button>
       <button
         class="mode-card"
@@ -199,7 +187,7 @@ function start() {
         @click="mode = 'KNOWLEDGE'"
       >
         <span class="mode-name">知识库面试</span>
-        <span class="mode-desc">从选定题库抽题组卷，背题自检：这批题我能不能都答上来</span>
+        <span class="mode-desc">从题库抽一套题逐题作答，检验知识点掌握程度</span>
       </button>
     </div>
 
@@ -210,7 +198,6 @@ function start() {
         v-model="candidateName"
         class="name-input"
         type="text"
-        placeholder="如：张三（用于跨会话识别同一人，薄弱点评测跨会话累积）"
         maxlength="64"
       />
     </div>
@@ -222,47 +209,15 @@ function start() {
 
         <div class="upload-row">
           <button class="upload-btn" :disabled="resumeUploading" @click="resumeInputRef?.click()">
-            {{ resumeUploading ? '上传中…' : newResume ? `✓ 已上传：${newResume.fileName}` : '＋ 上传简历（PDF/Word/txt/md）' }}
+            {{ resumeUploading ? '上传中…' : (resumeSource === 'upload' && selectedResume) ? `已选择：${selectedResume.fileName}` : '＋ 上传简历（PDF/Word/txt/md）' }}
+          </button>
+          <button class="upload-btn" type="button" @click="goLibrary">
+            {{ resumeSource === 'library' && selectedResume ? `已选择：${selectedResume.fileName}` : '从简历库选择' }}
           </button>
           <input ref="resumeInputRef" type="file" accept=".txt,.md,.markdown,.pdf,.doc,.docx" hidden @change="onResumeChosen" />
-          <span v-if="selectedResume" class="picked-name">
-            将使用：{{ selectedResume.fileName }}
-          </span>
         </div>
         <p v-if="dedupHint" class="hint-line">{{ dedupHint }}</p>
         <p v-if="resumeError" class="err">{{ resumeError }}</p>
-        <p v-if="loadError" class="err">{{ loadError }}</p>
-
-        <div v-if="resumesLoading" class="loading">读取历史简历中…</div>
-        <template v-else-if="resumes.length > 0">
-          <button
-            class="library-toggle"
-            type="button"
-            :title="libraryOpen ? '收起简历库' : '展开简历库'"
-            @click="libraryOpen = !libraryOpen"
-          >
-            <span class="rule-line"></span>
-            <span class="library-label">或从简历库选择（{{ resumes.length }} 份）</span>
-            <svg class="chev" :class="{ open: libraryOpen }" viewBox="0 0 12 12" width="10" height="10">
-              <path d="M 2.5 4 l 3.5 4 l 3.5 -4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span class="rule-line"></span>
-          </button>
-          <div v-show="libraryOpen" class="resume-list">
-            <button
-              v-for="meta in resumes"
-              :key="meta.materialId"
-              class="resume-item"
-              :class="{ picked: selectedResume?.id === meta.materialId }"
-              @click="pickResume(meta)"
-            >
-              <span class="badge">简历</span>
-              <span class="name">{{ meta.fileName }}</span>
-              <span class="meta">{{ meta.charCount }} 字 · {{ meta.createdAt.slice(0, 10) }}</span>
-            </button>
-          </div>
-        </template>
-        <p v-else class="or">还没有历史简历，上传一份开始</p>
       </div>
 
       <div class="field">
@@ -307,7 +262,7 @@ function start() {
       </div>
 
       <div class="field">
-        <label class="field-label">组卷题数 <span class="opt">默认 20</span></label>
+        <label class="field-label">组卷题数 <span class="opt">默认 5</span></label>
         <div class="upload-row">
           <input
             v-model.number="questionCount"
@@ -323,9 +278,8 @@ function start() {
     </template>
 
     <button class="start-btn" :disabled="!canStart" @click="start">
-      进入面试间 ↵
+      开始面试 ↵
     </button>
-    <p class="hint">同一姓名 + 同一份简历会被识别为同一候选人，薄弱点评测跨会话累积；换姓名即开启互不干扰的新身份。</p>
   </div>
 </template>
 
@@ -364,14 +318,6 @@ function start() {
   color: var(--ink-strong);
   animation: rise 0.5s ease 0.06s both;
 }
-.entry .sub {
-  margin: 10px 0 24px;
-  color: var(--ink-soft);
-  font-size: 13.5px;
-  letter-spacing: 0.03em;
-  animation: rise 0.5s ease 0.12s both;
-}
-
 .field {
   margin-bottom: 18px;
   text-align: left;
@@ -382,6 +328,7 @@ function start() {
 .mode-cards {
   display: flex;
   gap: 12px;
+  margin-top: 28px;
   margin-bottom: 20px;
   text-align: left;
   animation: rise 0.5s ease 0.14s both;
@@ -418,9 +365,9 @@ function start() {
   color: var(--cinnabar);
 }
 .mode-card .mode-desc {
-  font-size: 11.5px;
+  font-size: 12.5px;
   line-height: 1.6;
-  color: var(--ink-soft);
+  color: var(--ink);
 }
 
 /* 知识库空状态引导 */
@@ -466,10 +413,11 @@ function start() {
 }
 .field-label {
   display: block;
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.18em;
-  color: var(--ink-soft);
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ink);
   margin-bottom: 8px;
 }
 .field-label .req {
@@ -499,49 +447,6 @@ function start() {
 }
 .name-input:focus {
   border-color: var(--cinnabar);
-}
-
-.resume-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-/* 简历库折叠开关（默认收起，上传是主路径） */
-.library-toggle {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  margin-top: 12px;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  font-family: var(--sans);
-}
-.library-toggle .rule-line {
-  flex: 1;
-  height: 1px;
-  background: var(--rule);
-}
-.library-toggle .library-label {
-  font-size: 12.5px;
-  color: var(--ink-soft);
-  letter-spacing: 0.08em;
-}
-.library-toggle:hover .library-label {
-  color: var(--ink);
-}
-.library-toggle .chev {
-  color: var(--ink-soft);
-  transition: transform 0.18s ease;
-  flex-shrink: 0;
-}
-.library-toggle .chev.open {
-  transform: rotate(180deg);
 }
 
 /* 去重复用提示（信息级，非错误） */
@@ -602,15 +507,11 @@ function start() {
   flex-shrink: 0;
 }
 
-.loading,
-.or {
+.loading {
   font-size: 12.5px;
   color: var(--ink-soft);
   letter-spacing: 0.08em;
   margin: 6px 0;
-}
-.or {
-  text-align: center;
 }
 
 .upload-row {
@@ -626,8 +527,8 @@ function start() {
   letter-spacing: 0.05em;
   color: var(--ink);
   background: var(--paper-raise);
-  border: 1.5px dashed var(--rule-strong);
-  border-radius: 4px;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: 5px;
   cursor: pointer;
   transition: border-color 0.15s ease, color 0.15s ease;
 }
@@ -686,15 +587,6 @@ function start() {
 .start-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-
-.hint {
-  margin: 14px 0 0;
-  font-size: 11.5px;
-  line-height: 1.7;
-  color: var(--ink-soft);
-  letter-spacing: 0.03em;
-  animation: rise 0.5s ease 0.3s both;
 }
 
 @keyframes rise {

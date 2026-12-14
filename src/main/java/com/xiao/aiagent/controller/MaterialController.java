@@ -2,17 +2,25 @@ package com.xiao.aiagent.controller;
 
 import com.xiao.aiagent.dto.MaterialMeta;
 import com.xiao.aiagent.dto.UploadResult;
+import com.xiao.aiagent.entity.InterviewSession;
+import com.xiao.aiagent.repository.InterviewSessionRepository;
+import com.xiao.aiagent.repository.MaterialProfileRepository;
 import com.xiao.aiagent.service.DocumentTextExtractor;
+import com.xiao.aiagent.service.MaterialAnalysisService;
 import com.xiao.aiagent.service.MaterialStoreService;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.multipart.FilePart;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
@@ -39,11 +47,20 @@ public class MaterialController {
 
     private final MaterialStoreService materialStoreService;
     private final DocumentTextExtractor documentTextExtractor;
+    private final MaterialAnalysisService materialAnalysisService;
+    private final InterviewSessionRepository interviewSessionRepository;
+    private final MaterialProfileRepository materialProfileRepository;
 
     public MaterialController(MaterialStoreService materialStoreService,
-                              DocumentTextExtractor documentTextExtractor) {
+                              DocumentTextExtractor documentTextExtractor,
+                              MaterialAnalysisService materialAnalysisService,
+                              InterviewSessionRepository interviewSessionRepository,
+                              MaterialProfileRepository materialProfileRepository) {
         this.materialStoreService = materialStoreService;
         this.documentTextExtractor = documentTextExtractor;
+        this.materialAnalysisService = materialAnalysisService;
+        this.interviewSessionRepository = interviewSessionRepository;
+        this.materialProfileRepository = materialProfileRepository;
     }
 
     /**
@@ -58,7 +75,9 @@ public class MaterialController {
     public UploadResult upload(@RequestParam(value = "type", required = false) String type,
                                                     @RequestParam(value = "name", required = false) String name,
                                                     @RequestBody String content) {
-        return materialStoreService.save(content, type, name);
+        UploadResult result = materialStoreService.save(content, type, name);
+        materialAnalysisService.analyzeAsync(result.materialId());
+        return result;
     }
 
     /**
@@ -72,7 +91,8 @@ public class MaterialController {
     public Mono<UploadResult> uploadMultipart(@RequestPart("file") FilePart file,
                                               @RequestParam(value = "type", required = false) String type) {
         return documentTextExtractor.extract(file)
-                .map(text -> materialStoreService.save(text, type, file.filename()));
+                .map(text -> materialStoreService.save(text, type, file.filename()))
+                .doOnNext(result -> materialAnalysisService.analyzeAsync(result.materialId()));
     }
 
     /**
@@ -82,6 +102,25 @@ public class MaterialController {
     @GetMapping("/resumes")
     public List<MaterialMeta> listResumes() {
         return materialStoreService.listResumes();
+    }
+
+    /**
+     * 删除一份简历（阶段 8 简历库页）：先做引用检查——被任何历史会话绑定则拒绝，
+     * 避免删掉文件后旧会话继续面试时 loadAsTexts 报 500。
+     * 通过后删除文件与按资料归属的画像（下次重传会重新分析）。
+     */
+    @DeleteMapping("/{materialId}")
+    public void delete(@PathVariable String materialId) {
+        for (InterviewSession session : interviewSessionRepository.findAll()) {
+            if (session.materialIds().contains(materialId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "该简历已被面试会话使用，无法删除（删除会导致历史会话无法读取资料）");
+            }
+        }
+        materialStoreService.delete(materialId);
+        // 按资料归属的画像随资料删除；投影到会话的副本不动（历史报告仍可读）
+        materialProfileRepository.findByMaterialIdOrderByCreatedAtAsc(materialId)
+                .forEach(materialProfileRepository::delete);
     }
 
 }

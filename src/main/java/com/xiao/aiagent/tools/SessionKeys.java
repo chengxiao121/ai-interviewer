@@ -34,6 +34,13 @@ public final class SessionKeys {
     /** 候选人 id 在 RunnableConfig metadata 中的键（4.3 新增） */
     public static final String CANDIDATE_ID_KEY = "candidateId";
 
+    /**
+     * 资料 id 在 RunnableConfig metadata 中的键（上传即分析新增）。
+     * 上传即分析时分析官把画像按资料归属落库（material_id 列），
+     * 与 candidateId 同一套 metadata 透传机制，子图加后缀不影响读取。
+     */
+    public static final String MATERIAL_ID_KEY = "materialId";
+
     /** 默认候选人 id：请求未显式传 candidateId 时的占位值，所有会话归并到同一候选人（跨会话聚合立即可用） */
     public static final String DEFAULT_CANDIDATE_ID = "default";
 
@@ -66,6 +73,20 @@ public final class SessionKeys {
                 .flatMap(config -> config.metadata(CANDIDATE_ID_KEY))
                 .map(Object::toString)
                 .orElse(DEFAULT_CANDIDATE_ID);
+    }
+
+    /**
+     * 从工具上下文取【资料 id】（上传即分析新增）。
+     * 入口 analyzeForMaterial 建 config 时 addMetadata(MATERIAL_ID_KEY, materialId) 写入，
+     * saveMaterialProfile 工具读回填入 material_id 列，实现画像按资料归属。
+     *
+     * @return 资料 id；非上传即分析链路未写入时返回 null（画像走旧链路按会话归属）
+     */
+    public static String materialId(ToolContext toolContext) {
+        return ToolContextHelper.getConfig(toolContext)
+                .flatMap(config -> config.metadata(MATERIAL_ID_KEY))
+                .map(Object::toString)
+                .orElse(null);
     }
 
 }

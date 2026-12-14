@@ -147,6 +147,29 @@ public class MaterialStoreService {
     }
 
     /**
+     * 删除一份上传资料（.txt 正文 + .json 元数据）。
+     * id 走 ID_PATTERN 强校验（防路径穿越）；调用方须先做引用检查（被会话绑定则拒绝删除）。
+     *
+     * @return true=删除成功；false=资料本就不存在（幂等）
+     */
+    public boolean delete(String materialId) {
+        if (materialId == null || !ID_PATTERN.matcher(materialId).matches()) {
+            throw new IllegalArgumentException("非法的资料 id：" + materialId);
+        }
+        boolean deleted = false;
+        for (String suffix : new String[]{".txt", ".json"}) {
+            Path path = rootDir.resolve(materialId + suffix);
+            try {
+                deleted |= Files.deleteIfExists(path);
+            } catch (IOException e) {
+                throw new IllegalStateException("删除资料文件失败：" + materialId + suffix + "（" + e.getMessage() + "）", e);
+            }
+        }
+        log.info("上传资料删除：id={}, 实际删除={}", materialId, deleted);
+        return deleted;
+    }
+
+    /**
      * 列出全部历史简历（入场页"继续之前的简历"用），按创建时间倒序。
      * 扫描存储目录的 RESUME-*.json 元数据 sidecar；读不动的坏文件跳过不炸。
      */

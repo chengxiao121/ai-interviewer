@@ -59,14 +59,19 @@ public class CodeAnalyzerTools {
         // 会话 key 取【根 sessionId】（子图会给 threadId 自动加 _subgraph_ 后缀，详见 SessionKeys；
         // 与 InterviewTools 各工具同一套机制）
         String sessionId = SessionKeys.rootSessionId(toolContext);
+        // 资料 id（上传即分析链路写入 metadata；旧链路为 null → 画像按会话归属）
+        String materialId = SessionKeys.materialId(toolContext);
 
-        log.info("工具调用 saveMaterialProfile：sessionId={}, type={}, filePath={}, jsonLength={}",
-                sessionId, type, filePath, factsJson != null ? factsJson.length() : 0);
+        log.info("工具调用 saveMaterialProfile：sessionId={}, materialId={}, type={}, filePath={}, jsonLength={}",
+                sessionId, materialId, type, filePath, factsJson != null ? factsJson.length() : 0);
 
-        MaterialProfile profile = new MaterialProfile(sessionId, filePath, type, factsJson, LocalDateTime.now());
+        MaterialProfile profile = materialId == null
+                ? new MaterialProfile(sessionId, filePath, type, factsJson, LocalDateTime.now())
+                : new MaterialProfile(sessionId, materialId, filePath, type, factsJson, LocalDateTime.now());
         MaterialProfile saved = materialProfileRepository.save(profile);
 
-        log.info("事实清单落库成功：id={}, sessionId={}, type={}, filePath={}", saved.getId(), sessionId, type, filePath);
+        log.info("事实清单落库成功：id={}, sessionId={}, materialId={}, type={}, filePath={}",
+                saved.getId(), sessionId, materialId, type, filePath);
 
         return String.format("事实清单已落库（记录 id=%d, 类型=%s），面试官可据此出题。", saved.getId(), type);
     }

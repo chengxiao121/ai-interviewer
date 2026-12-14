@@ -44,7 +44,7 @@ public class PaperComposeService {
     private static final Logger log = LoggerFactory.getLogger(PaperComposeService.class);
 
     /** 组卷题数默认值与允许区间：默认 20，允许 1~50（下限 1：小题库也应能面试，容量不足仍由校验拒绝） */
-    public static final int DEFAULT_QUESTION_COUNT = 20;
+    public static final int DEFAULT_QUESTION_COUNT = 5;
     public static final int MIN_QUESTION_COUNT = 1;
     public static final int MAX_QUESTION_COUNT = 50;
 
@@ -131,6 +131,48 @@ public class PaperComposeService {
                     .orElseThrow(() -> new IllegalStateException(
                             "撞唯一约束但查不到已有卷子，疑似约束定义与查询条件不一致：sessionId=" + sessionId, e));
             log.info("并发组卷撞唯一约束，读回已有卷子：planId={}, sessionId={}", winner.getId(), sessionId);
+            return winner;
+        }
+    }
+
+    /**
+     * 用【临场生成的题目】组卷（知识文档 VECTOR 模式专用）。
+     *
+     * 与 compose() 的区别：题目不是从题目表抽，而是调用方（QuestionGenerationService）
+     * 按文档现场生成、不落库的瞬态题目。卷子照旧写成 paper_json 快照，面试官读快照出题——
+     * 每次新开面试重新生成一批、天然随机、不累积；继续面试沿用已有卷子快照不重生。
+     *
+     * 幂等/并发兜底与 compose() 同：已有带卷子的计划直接返回（继续面试场景）。
+     */
+    @Transactional
+    public InterviewPlan composeGenerated(Long kbId, String kbName, List<QuestionBankItem> generated,
+                                          String sessionId, String candidateId) {
+        if (generated == null || generated.isEmpty()) {
+            throw new IllegalArgumentException("生成的题目为空，无法组卷");
+        }
+        Optional<InterviewPlan> existing = interviewPlanRepository.findBySessionId(sessionId);
+        if (existing.isPresent()) {
+            InterviewPlan plan = existing.get();
+            if (plan.getPaperJson() != null && !plan.getPaperJson().isBlank()) {
+                log.info("会话已有卷子，生成题组卷幂等返回：sessionId={}", sessionId);
+                return plan;
+            }
+            throw new IllegalArgumentException("该会话已存在面试计划，无法重新组卷：" + sessionId);
+        }
+
+        String paperJson = writeJson(buildPaper(kbName, generated));
+        String topicsJson = writeJson(buildTopics(generated));
+        InterviewPlan plan = new InterviewPlan(sessionId, candidateId, topicsJson,
+                InterviewPlanService.SOURCE_KNOWLEDGE, LocalDateTime.now());
+        plan.setPaperJson(paperJson);
+        try {
+            InterviewPlan saved = interviewPlanRepository.save(plan);
+            log.info("生成题组卷完成：sessionId={}, kbId={}, 题数={}", sessionId, kbId, generated.size());
+            return saved;
+        } catch (DataIntegrityViolationException e) {
+            InterviewPlan winner = interviewPlanRepository.findBySessionId(sessionId)
+                    .orElseThrow(() -> new IllegalStateException("撞唯一约束但查不到已有卷子：sessionId=" + sessionId, e));
+            log.info("生成题组卷撞唯一约束，读回已有卷子：sessionId={}", sessionId);
             return winner;
         }
     }

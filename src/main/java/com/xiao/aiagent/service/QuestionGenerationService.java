@@ -53,7 +53,7 @@ public class QuestionGenerationService {
             [{"stem":"…","referenceAnswer":"…","category":"…","difficulty":"MEDIUM","keyPoints":"…","scoringCriteria":"…","followUps":["…"]}]
             """;
 
-    private static final int DEFAULT_COUNT = 10;
+    private static final int DEFAULT_COUNT = 5;
     private static final int MAX_COUNT = 30;
     private static final int MAX_CHUNKS = 6;
     private static final int MAX_CHUNK_LEN = 3000;
@@ -139,6 +139,65 @@ public class QuestionGenerationService {
         log.info("题目生成完成：kbId={}, 生成 {} 道 DRAFT", kbId, saved.size());
 
         return new GenerateQuestionsResult(kbId, saved.size(), saved.stream().map(this::toDto).toList());
+    }
+
+    /**
+     * 面试入场专用：按文档随机生成 N 道题，【不落库】直接返回，供当场组卷快照用。
+     *
+     * 与 generate() 的区别（为什么单独一个方法而不是复用）：
+     *   - generate() 落 DRAFT 供用户确认（知识库页草稿面板，本次已下线）；
+     *   - 面试场景题目是一次性的——每次新开场按文档重新生成、组成卷子快照存 plan.paper_json，
+     *     不进题目表、不显示在知识库、不累积，天然"每次随机、下次全新"。
+     *
+     * 生成失败（网络/解析/无片段）由调用方 begin 捕获 → 400 提示重试，不留半截卷子。
+     *
+     * @param kbId  知识库 id（VECTOR 模式）
+     * @param count 生成题数（= 用户入场选的题数）
+     * @return 瞬态题目列表（status=ACTIVE，seq 从 1 起，仅用于组卷快照）
+     */
+    @Transactional(readOnly = true)
+    public List<QuestionBankItem> generateForInterview(Long kbId, int count) {
+        KnowledgeBase kb = knowledgeBaseRepository.findById(kbId)
+                .orElseThrow(() -> new IllegalArgumentException("知识库不存在或已删除：id=" + kbId));
+        if (kb.getChunkCount() == null || kb.getChunkCount() == 0) {
+            throw new IllegalArgumentException("该知识库未向量化，无法基于文档生成题目");
+        }
+        int n = Math.max(1, Math.min(count, MAX_COUNT));
+        // 随机切片：focus 用库名 + 时间戳扰动，让每次生成命中的片段不同 → 题目随机
+        String focus = kb.getName() + " " + System.nanoTime();
+        List<String> chunks = documentVectorService.searchChunks(kbId, focus, MAX_CHUNKS, 0);
+        if (chunks.isEmpty()) {
+            throw new IllegalArgumentException("未检索到相关文档片段，请检查知识库内容");
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String chunk : chunks) {
+            sb.append("---\n").append(truncate(chunk, MAX_CHUNK_LEN)).append('\n');
+        }
+        List<Message> messages = List.of(
+                new SystemMessage(GENERATOR_PROMPT),
+                new UserMessage("生成题数：" + n + "\n关注方向：覆盖文档核心知识点，每次要有变化\n\n文档片段：\n" + sb));
+        ChatResponse response = chatModel.call(new Prompt(messages));
+        String text = response.getResult().getOutput().getText();
+        List<GeneratedQuestion> generated;
+        try {
+            generated = parseGenerated(text, objectMapper);
+        } catch (Exception e) {
+            throw new IllegalStateException("题目生成结果解析失败，请重试", e);
+        }
+        if (generated.isEmpty()) {
+            throw new IllegalStateException("模型未生成任何题目，请重试");
+        }
+        List<QuestionBankItem> result = new ArrayList<>();
+        int seq = 1;
+        for (GeneratedQuestion g : generated) {
+            if (result.size() >= n) break;
+            result.add(new QuestionBankItem(kbId, seq++, g.stem(), g.referenceAnswer(), g.category(),
+                    QuestionBankItem.STATUS_ACTIVE, LocalDateTime.now(),
+                    normalizeDifficulty(g.difficulty()), g.keyPoints(), g.scoringCriteria(),
+                    joinFollowUps(g.followUps)));
+        }
+        log.info("面试入场生成题目（不落库）：kbId={}, 生成 {} 道", kbId, result.size());
+        return result;
     }
 
     /** LLM JSON → 题目列表（包私有 static：纯函数，同包单测直测） */

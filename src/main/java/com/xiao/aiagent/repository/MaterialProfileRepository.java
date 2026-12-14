@@ -29,4 +29,13 @@ public interface MaterialProfileRepository extends JpaRepository<MaterialProfile
      */
     boolean existsBySessionIdAndProfileType(String sessionId, String profileType);
 
+    /**
+     * 上传即分析：按资料 id 查画像（跨会话复用判据）。
+     * 同一份资料理论上只有一条画像（类型固定），取列表兼容历史重复写入。
+     */
+    java.util.List<MaterialProfile> findByMaterialIdOrderByCreatedAtAsc(String materialId);
+
+    /** 上传即分析幂等：该资料是否已分析过（不看会话——资料级复用） */
+    boolean existsByMaterialId(String materialId);
+
 }

@@ -38,6 +38,13 @@ public class MaterialProfile {
     @Column(nullable = false, length = 64)
     private String sessionId;
 
+    /**
+     * 归属资料 id（V7 新增，可空）：上传即分析时画像按资料归属，跨会话复用。
+     * 空值 = 存量/旧链路按会话归属的画像（走原逻辑）；非空 = 上传即分析的画像。
+     */
+    @Column(length = 80)
+    private String materialId;
+
     /** 分析的代码文件路径（同会话可能分析多个文件，每个文件一条记录） */
     @Column(nullable = false, length = 512)
     private String filePath;
@@ -64,9 +71,16 @@ public class MaterialProfile {
     @Column(nullable = false)
     private LocalDateTime createdAt;
 
-    /** 全参构造（@Data 不生成） */
+    /** 旧链路构造（按会话归属，materialId 为 null） */
     public MaterialProfile(String sessionId, String filePath, String profileType, String factsJson, LocalDateTime createdAt) {
+        this(sessionId, null, filePath, profileType, factsJson, createdAt);
+    }
+
+    /** 上传即分析链路构造（按资料归属，materialId 非空） */
+    public MaterialProfile(String sessionId, String materialId, String filePath, String profileType,
+                           String factsJson, LocalDateTime createdAt) {
         this.sessionId = sessionId;
+        this.materialId = materialId;
         this.filePath = filePath;
         this.profileType = profileType;
         this.factsJson = factsJson;
