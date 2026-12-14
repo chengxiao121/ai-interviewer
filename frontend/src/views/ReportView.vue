@@ -4,7 +4,6 @@ import { useRoute } from 'vue-router'
 import { getReport } from '@/api/assessment'
 import { reportToMarkdown, downloadTextFile, reportFileName } from '@/utils/reportExport'
 import type { AssessmentReport } from '@/types'
-import html2pdf from 'html2pdf.js'
 
 const route = useRoute()
 const sessionId = computed(() => String(route.params.sessionId ?? ''))
@@ -18,7 +17,6 @@ const loading = ref(false)
 const error = ref('')
 /** 首次生成说明（后端 ensure：第一次会现场调 LLM，可能数秒） */
 const firstHint = ref(false)
-const exportingPdf = ref(false)
 
 async function load(force = false) {
   loading.value = true
@@ -56,28 +54,6 @@ function exportMarkdown() {
   if (!report.value) return
   downloadTextFile(reportToMarkdown(report.value), reportFileName(report.value, 'md'))
 }
-
-/** PDF 导出：html2pdf 将报告 DOM 整体转 PDF（中文渲染跟随页面字体） */
-async function exportPdf() {
-  const el = document.getElementById('report-body')
-  if (!el || exportingPdf.value) return
-  exportingPdf.value = true
-  try {
-    await html2pdf()
-      .set({
-        margin: [10, 10, 12, 10],
-        filename: reportFileName(report.value!, 'pdf'),
-        image: { type: 'jpeg', quality: 0.96 },
-        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-        pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
-      })
-      .from(el)
-      .save()
-  } finally {
-    exportingPdf.value = false
-  }
-}
 </script>
 
 <template>
@@ -88,12 +64,11 @@ async function exportPdf() {
         <h2>面试评估报告</h2>
       </div>
       <div class="actions">
-        <button class="btn" @click="load()" :disabled="loading">刷新</button>
-        <button class="btn ink" :disabled="!report || isEmpty || exportingPdf" @click="exportMarkdown">
-          导出 Markdown
+        <button class="btn" @click="load(true)" :disabled="loading" title="忽略缓存重新生成（会覆盖当前快照）">
+          {{ loading ? '生成中…' : '重新生成' }}
         </button>
-        <button class="btn ink" :disabled="!report || isEmpty || exportingPdf" @click="exportPdf">
-          {{ exportingPdf ? '生成中…' : '导出 PDF' }}
+        <button class="btn ink" :disabled="!report || isEmpty" @click="exportMarkdown">
+          导出 Markdown
         </button>
       </div>
     </header>

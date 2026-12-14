@@ -72,7 +72,13 @@ public class AssessmentReportService {
             1. overallSummary：本场表现总体总结（2~3 句，引用给定数字）；
             2. matchConclusion：对照考察计划的匹配度结论（覆盖了什么、漏了什么、强弱项是什么）；
             3. recommendations：后续复习/提升建议数组（3~5 条，针对薄弱考点与未覆盖考点）。
-            硬性要求：只能使用给定 JSON 中出现的数字与考点名，禁止编造或修改任何数字；全程中文。
+            硬性要求：
+            - 只能使用给定 JSON 中出现的数字与考点名，禁止编造或修改任何数字；全程中文。
+            - 面向候选人写作，用通顺的中文自然语言。**严禁出现任何 JSON 字段名或技术标识符**
+              （如 coverage、planned、questionCount、uncoveredTopics、outOfPlan、scoreRecord 等），
+              把它们转述成人话：questionCount=1 说成"该考点问了 1 题"，
+              uncoveredTopics 为空说成"计划中的考点都考到了"，planned=true 说成"计划内考点"。
+            - 不要复述统计过程（"对照 xx 字段"），直接给结论。
             只输出 JSON 对象，不要任何解释文字或围栏：
             {"overallSummary":"…","matchConclusion":"…","recommendations":["…","…"]}
             """;
