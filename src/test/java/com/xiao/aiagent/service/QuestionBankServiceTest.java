@@ -149,14 +149,24 @@ class QuestionBankServiceTest {
         }
 
         @Test
-        @DisplayName("非 txt/md 文件 → 拒绝；空内容 → 拒绝；空名称 → 拒绝")
+        @DisplayName("非法格式(.exe) → 拒绝；空内容 → 拒绝；空名称 → 拒绝")
         void 前置校验() {
+            // PDF/DOC/DOCX 现已是合法格式（由 DocumentTextExtractor 抽文本后传入），故用 .exe 作非法样本
             assertThrows(IllegalArgumentException.class,
-                    () -> service.create("库", null, "questions.pdf", VALID_DOC));
+                    () -> service.create("库", null, "questions.exe", VALID_DOC));
             assertThrows(IllegalArgumentException.class,
                     () -> service.create("库", null, "a.txt", "   "));
             assertThrows(IllegalArgumentException.class,
                     () -> service.create("  ", null, "a.txt", VALID_DOC));
+        }
+
+        @Test
+        @DisplayName("PDF 题库文档（已抽成文本）→ 正常建库，与 txt 行为一致")
+        void pdf文档建库() {
+            CreateKnowledgeBaseResult result =
+                    service.create("PDF题库", null, "questions.pdf", VALID_DOC);
+            assertEquals(2, result.parsedCount());
+            assertEquals("questions.pdf", result.knowledgeBase().sourceFileName());
         }
     }
 

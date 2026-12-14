@@ -2,14 +2,18 @@ package com.xiao.aiagent.controller;
 
 import com.xiao.aiagent.dto.MaterialMeta;
 import com.xiao.aiagent.dto.UploadResult;
+import com.xiao.aiagent.service.DocumentTextExtractor;
 import com.xiao.aiagent.service.MaterialStoreService;
 import org.springframework.http.MediaType;
+import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Mono;
 
 import java.util.List;
 
@@ -20,10 +24,11 @@ import java.util.List;
  * 类型与文本在落盘时就已锁定；聊天请求只带 materialIds 引用，
  * 资料全文不进聊天消息——这是上传相对粘贴的核心收益（不污染会话记忆窗口）。
  *
- * 为什么是「纯文本体」而不是 multipart：本项目是 WebFlux 栈（Reactor Netty），
- * Spring MVC 的 MultipartFile 不生效（实测 400 "query parameter not present"）；
- * txt/md 本来就是纯文本，前端 file.text() 读出后直接 POST body 最简单可靠，
- * type/文件名走 query 参数。体积限制由 spring.codec.max-in-memory-size 兜底。
+ * 双上传通道（多格式支持后）：
+ *   - txt/md：纯文本体 straight POST（前端 file.text() 读出），零解析成本；
+ *   - PDF/DOC/DOCX：multipart/form-data + @RequestPart FilePart（WebFlux 原生，
+ *     非 Spring MVC 的 MultipartFile），交 DocumentTextExtractor 抽成纯文本。
+ * 两者最终都调 MaterialStoreService.save，类型推断/去重/截断等业务校验只有一份。
  *
  * 与知识库同步的关系：两者都是"资料进系统"，但知识库进向量库（出题检索用），
  * 上传资料进本地文件存储（分析官画像用），互不相干。
@@ -33,9 +38,12 @@ import java.util.List;
 public class MaterialController {
 
     private final MaterialStoreService materialStoreService;
+    private final DocumentTextExtractor documentTextExtractor;
 
-    public MaterialController(MaterialStoreService materialStoreService) {
+    public MaterialController(MaterialStoreService materialStoreService,
+                              DocumentTextExtractor documentTextExtractor) {
         this.materialStoreService = materialStoreService;
+        this.documentTextExtractor = documentTextExtractor;
     }
 
     /**
@@ -51,6 +59,20 @@ public class MaterialController {
                                                     @RequestParam(value = "name", required = false) String name,
                                                     @RequestBody String content) {
         return materialStoreService.save(content, type, name);
+    }
+
+    /**
+     * 上传 PDF/DOC/DOCX 资料：multipart 文件 → Tika 抽文本 → 复用同一套存储校验。
+     *
+     * @param file 文件部分（前端 FormData 的 "file" 字段，原始文件名随 part 携带）
+     * @param type 资料类型 JD / RESUME（可选；缺省由文件名推断）
+     * @return 同纯文本通道的 UploadResult
+     */
+    @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Mono<UploadResult> uploadMultipart(@RequestPart("file") FilePart file,
+                                              @RequestParam(value = "type", required = false) String type) {
+        return documentTextExtractor.extract(file)
+                .map(text -> materialStoreService.save(text, type, file.filename()));
     }
 
     /**

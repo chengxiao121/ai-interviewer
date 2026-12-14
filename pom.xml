@@ -19,6 +19,8 @@
 
     <properties>
         <java.version>17</java.version>
+        <!-- 多格式文档解析：Tika 全家桶（内部含 PDFBox/POI），版本由父 POM 管不了，显式锁定 -->
+        <tika.version>3.0.0</tika.version>
     </properties>
 
     <dependencyManagement>
@@ -54,6 +56,21 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webflux</artifactId>
+        </dependency>
+
+        <!-- 多格式文档解析：PDF/DOC/DOCX/TXT/MD → 纯文本（Tika 自动探测类型）
+             Spring Boot 父 POM 不管理 Tika 版本，显式用 tika.version 锁定。
+             坑：tika-parsers-standard-package 把 tika-core 声明为 provided，不会传递进来，
+             必须显式加 tika-core，否则编译期找不到 org.apache.tika.Tika。 -->
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-core</artifactId>
+            <version>${tika.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-parsers-standard-package</artifactId>
+            <version>${tika.version}</version>
         </dependency>
 
         <!-- 开发热重启 -->

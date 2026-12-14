@@ -5,8 +5,10 @@ import com.xiao.aiagent.dto.EnableDraftsRequest;
 import com.xiao.aiagent.dto.GeneratedQuestionDto;
 import com.xiao.aiagent.dto.KnowledgeBaseDto;
 import com.xiao.aiagent.dto.QuestionPreviewDto;
+import com.xiao.aiagent.service.DocumentTextExtractor;
 import com.xiao.aiagent.service.QuestionBankService;
 import org.springframework.http.MediaType;
+import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -14,18 +16,20 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Mono;
 
 import java.util.List;
 
 /**
  * 知识库管理接口（阶段 12 新增）——「上传入库」路径的 HTTP 面。
  *
- * 为什么是「纯文本体」而不是 multipart（对计划文档"multipart 上传"的修正）：
- * 本项目是 WebFlux 栈（Reactor Netty），Spring MVC 的 MultipartFile 不生效
- * （MaterialController 阶段 7 实测踩坑 400）；且题库上传沿用 MaterialStoreService
- * 的文本约定——前端 file.text() 读出后 POST body 最简单可靠，元信息走 query 参数。
- * 体积限制由 spring.codec.max-in-memory-size 兜底。
+ * 双上传通道（多格式支持后）：
+ *   - txt/md：纯文本体 POST（前端 file.text() 读出）；
+ *   - PDF/DOC/DOCX：multipart/form-data + @RequestPart FilePart（WebFlux 原生），
+ *     交 DocumentTextExtractor 抽文本。
+ * 两者都委托 QuestionBankService.create，业务校验（重名/0题/格式）只写一份。
  *
  * 与旧 /api/knowledge（向量同步）的关系：并存至阶段 7，届时随整条向量链路一起删除；
  * 新前端只用本接口，旧的"同步目录"按钮在阶段 6 前端改造时移除。
@@ -38,9 +42,12 @@ import java.util.List;
 public class KnowledgeBaseAdminController {
 
     private final QuestionBankService questionBankService;
+    private final DocumentTextExtractor documentTextExtractor;
 
-    public KnowledgeBaseAdminController(QuestionBankService questionBankService) {
+    public KnowledgeBaseAdminController(QuestionBankService questionBankService,
+                                        DocumentTextExtractor documentTextExtractor) {
         this.questionBankService = questionBankService;
+        this.documentTextExtractor = documentTextExtractor;
     }
 
     /**
@@ -59,6 +66,20 @@ public class KnowledgeBaseAdminController {
                                             @RequestParam(value = "sourceType", required = false) String sourceType,
                                             @RequestBody String content) {
         return questionBankService.create(name, description, fileName, content, sourceType);
+    }
+
+    /**
+     * 新建知识库（PDF/DOC/DOCX 题库文档）：multipart 文件 → Tika 抽文本 → 复用同一套建库校验。
+     * 元信息（name/description/sourceType）走 query 参数，文件名取 part 自带文件名。
+     */
+    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Mono<CreateKnowledgeBaseResult> createMultipart(
+            @RequestParam("name") String name,
+            @RequestParam(value = "description", required = false) String description,
+            @RequestParam(value = "sourceType", required = false) String sourceType,
+            @RequestPart("file") FilePart file) {
+        return documentTextExtractor.extract(file)
+                .map(text -> questionBankService.create(name, description, file.filename(), text, sourceType));
     }
 
     /** 知识库列表（含题目数与分类分布，按创建时间倒序）——入场选择器与管理页共用 */

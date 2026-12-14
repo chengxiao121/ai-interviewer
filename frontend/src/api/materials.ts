@@ -7,8 +7,10 @@ import type { MaterialUploadResult, ResumeMeta } from '@/types'
 
 export type MaterialType = 'JD' | 'RESUME'
 
-/** 允许的扩展名（与后端白名单一致） */
-const ALLOWED_EXT = ['txt', 'md', 'markdown']
+/** 允许的扩展名（与后端 DocumentTextExtractor.ALLOWED_EXT 一致） */
+const ALLOWED_EXT = ['txt', 'md', 'markdown', 'pdf', 'doc', 'docx']
+/** 二进制格式：需走 multipart 交后端 Tika 解析；其余走纯文本直传 */
+const BINARY_EXT = ['pdf', 'doc', 'docx']
 
 /** 按文件名推断资料类型（识别不了默认 JD——最常见的演示场景，用户可点标签切换） */
 export function detectMaterialType(fileName: string): MaterialType {
@@ -25,15 +27,18 @@ export function isAllowedMaterialFile(file: File): boolean {
   return ALLOWED_EXT.includes(ext)
 }
 
-/** 上传资料文件（读出文本后以纯文本体直传——后端是 WebFlux，multipart 不可用） */
+/**
+ * 上传资料文件：txt/md 走纯文本体直传；PDF/DOC/DOCX 走 FormData（后端 WebFlux 用 @RequestPart FilePart 接收）。
+ * 两条通道后端都归到同一个 MaterialStoreService.save，行为一致。
+ */
 export async function uploadMaterial(file: File, type: MaterialType): Promise<MaterialUploadResult> {
-  const content = await file.text()
-  const params = new URLSearchParams({ type, name: file.name })
-  const resp = await fetch(`${BASE}/materials/upload?${params.toString()}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    body: content,
-  })
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+  const isBinary = BINARY_EXT.includes(ext)
+  const params = new URLSearchParams({ type, ...(isBinary ? {} : { name: file.name }) })
+  const init: RequestInit = isBinary
+    ? { method: 'POST', body: (() => { const fd = new FormData(); fd.append('file', file); return fd })() }
+    : { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: await file.text() }
+  const resp = await fetch(`${BASE}/materials/upload?${params.toString()}`, init)
   if (!resp.ok) {
     // 后端 400 带中文原因（类型识别失败/空文件等），尽量透传
     let detail = `${resp.status}`

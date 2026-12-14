@@ -107,7 +107,7 @@ async function onResumeChosen(e: Event) {
   resumeError.value = ''
   dedupHint.value = ''
   if (!isAllowedMaterialFile(file)) {
-    resumeError.value = `「${file.name}」不是 txt/md 文本文件`
+    resumeError.value = `「${file.name}」不是支持的格式（PDF/DOC/DOCX/TXT/MD）`
     return
   }
   resumeUploading.value = true
@@ -133,7 +133,7 @@ async function onJdChosen(e: Event) {
   if (!file) return
   jdError.value = ''
   if (!isAllowedMaterialFile(file)) {
-    jdError.value = `「${file.name}」不是 txt/md 文本文件`
+    jdError.value = `「${file.name}」不是支持的格式（PDF/DOC/DOCX/TXT/MD）`
     return
   }
   jdUploading.value = true
@@ -222,9 +222,9 @@ function start() {
 
         <div class="upload-row">
           <button class="upload-btn" :disabled="resumeUploading" @click="resumeInputRef?.click()">
-            {{ resumeUploading ? '上传中…' : newResume ? `✓ 已上传：${newResume.fileName}` : '＋ 上传简历（txt/md）' }}
+            {{ resumeUploading ? '上传中…' : newResume ? `✓ 已上传：${newResume.fileName}` : '＋ 上传简历（PDF/Word/txt/md）' }}
           </button>
-          <input ref="resumeInputRef" type="file" accept=".txt,.md,.markdown" hidden @change="onResumeChosen" />
+          <input ref="resumeInputRef" type="file" accept=".txt,.md,.markdown,.pdf,.doc,.docx" hidden @change="onResumeChosen" />
           <span v-if="selectedResume" class="picked-name">
             将使用：{{ selectedResume.fileName }}
           </span>
@@ -269,10 +269,10 @@ function start() {
         <label class="field-label">岗位 JD <span class="opt">可选</span></label>
         <div class="upload-row">
           <button class="upload-btn" :disabled="jdUploading" @click="jdInputRef?.click()">
-            {{ jdUploading ? '上传中…' : jd ? `✓ 已上传：${jd.fileName}` : '＋ 上传 JD（txt/md）' }}
+            {{ jdUploading ? '上传中…' : jd ? `✓ 已上传：${jd.fileName}` : '＋ 上传 JD（PDF/Word/txt/md）' }}
           </button>
           <button v-if="jd && !jdUploading" class="clear-btn" @click="jd = null">移除</button>
-          <input ref="jdInputRef" type="file" accept=".txt,.md,.markdown" hidden @change="onJdChosen" />
+          <input ref="jdInputRef" type="file" accept=".txt,.md,.markdown,.pdf,.doc,.docx" hidden @change="onJdChosen" />
         </div>
         <p v-if="jdError" class="err">{{ jdError }}</p>
       </div>

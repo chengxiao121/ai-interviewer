@@ -6,8 +6,10 @@
 import { BASE, getJson } from './request'
 import type { CreateKnowledgeBaseResult, KnowledgeBaseDto, QuestionPreviewDto } from '@/types'
 
-/** 允许的扩展名（与后端白名单一致） */
-const ALLOWED_EXT = ['txt', 'md', 'markdown']
+/** 允许的扩展名（与后端 DocumentTextExtractor.ALLOWED_EXT 一致） */
+const ALLOWED_EXT = ['txt', 'md', 'markdown', 'pdf', 'doc', 'docx']
+/** 二进制格式：走 multipart 交后端 Tika 解析 */
+const BINARY_EXT = ['pdf', 'doc', 'docx']
 
 /** 扩展名校验（上传前快速失败） */
 export function isAllowedQuestionFile(file: File): boolean {
@@ -28,24 +30,25 @@ async function extractError(resp: Response, fallback: string): Promise<string> {
 
 /**
  * 新建知识库：解析「【考点】+【参考答案】」格式切题入库（原文不保存）。
- * 失败（重名 / 非 txt/md / 解析 0 题 / 空文件）→ Error(message 为后端中文提示)。
+ * txt/md 走纯文本体；PDF/DOC/DOCX 走 FormData（后端 WebFlux @RequestPart + Tika）。
+ * 失败（重名 / 格式不支持 / 解析 0 题 / 空文件）→ Error(message 为后端中文提示)。
  */
 export async function createKnowledgeBase(
   name: string,
-  fileName: string,
-  content: string,
+  file: File,
   description?: string,
   sourceType?: string,
 ): Promise<CreateKnowledgeBaseResult> {
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+  const isBinary = BINARY_EXT.includes(ext)
   const params = new URLSearchParams({ name })
   if (description && description.trim()) params.set('description', description.trim())
-  if (fileName) params.set('fileName', fileName)
+  if (!isBinary && file.name) params.set('fileName', file.name)
   if (sourceType) params.set('sourceType', sourceType)
-  const resp = await fetch(`${BASE}/knowledge-bases?${params.toString()}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    body: content,
-  })
+  const init: RequestInit = isBinary
+    ? { method: 'POST', body: (() => { const fd = new FormData(); fd.append('file', file); return fd })() }
+    : { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: await file.text() }
+  const resp = await fetch(`${BASE}/knowledge-bases?${params.toString()}`, init)
   if (!resp.ok) {
     throw new Error(await extractError(resp, '创建知识库失败'))
   }

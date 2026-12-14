@@ -44,8 +44,8 @@ public class QuestionBankService {
 
     private static final Logger log = LoggerFactory.getLogger(QuestionBankService.class);
 
-    /** 允许的文本扩展名（与 MaterialStoreService 同白名单） */
-    private static final Set<String> ALLOWED_EXT = Set.of("txt", "md", "markdown");
+    /** 允许的扩展名（与 MaterialStoreService 共用；PDF/DOC/DOCX 经 Tika 抽文本后进来） */
+    private static final Set<String> ALLOWED_EXT = DocumentTextExtractor.ALLOWED_EXT;
     /** 上限（超出截断）：题库比简历/JD 大得多，200k 字符 ≈ 数百道题 */
     private static final int MAX_CHARS = 200_000;
     private static final int MAX_NAME_LEN = 64;
@@ -95,7 +95,7 @@ public class QuestionBankService {
             fileName = "questions.txt";
         }
         if (!ALLOWED_EXT.contains(extension(fileName))) {
-            throw new IllegalArgumentException("仅支持 txt/md 文本文件，收到：" + fileName);
+            throw new IllegalArgumentException("仅支持 PDF/DOC/DOCX/TXT/MD 格式，收到：" + fileName);
         }
         if (content == null || content.isBlank()) {
             throw new IllegalArgumentException("文件内容为空：" + fileName);

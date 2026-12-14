@@ -31,20 +31,20 @@ function onFileChosen(e: Event) {
   formError.value = ''
   if (!file) return
   if (!isAllowedQuestionFile(file)) {
-    formError.value = `「${file.name}」不是 txt/md 文本文件`
+    formError.value = `「${file.name}」不是支持的格式（PDF/DOC/DOCX/TXT/MD）`
     return
   }
   pendingFile.value = file
   // 名称缺省取文件名去扩展名（可改）
   if (!kbName.value.trim()) {
-    kbName.value = file.name.replace(/\.(txt|md|markdown)$/i, '')
+    kbName.value = file.name.replace(/\.(txt|md|markdown|pdf|doc|docx)$/i, '')
   }
 }
 
 async function submitCreate() {
   formError.value = ''
   if (!pendingFile.value) {
-    formError.value = '请先选择题库文档（txt/md）'
+    formError.value = '请先选择题库文档（PDF/DOC/DOCX/TXT/MD）'
     return
   }
   if (!kbName.value.trim()) {
@@ -197,9 +197,9 @@ function fmtDate(iso: string): string {
         </div>
         <div class="upload-form">
           <button class="upload-btn" :disabled="knowledgeStore.creating" @click="fileInputRef?.click()">
-            {{ pendingFile ? `✓ 已选择：${pendingFile.name}` : '＋ 选择题库文档（txt/md）' }}
+            {{ pendingFile ? `✓ 已选择：${pendingFile.name}` : '＋ 选择题库文档（PDF/Word/txt/md）' }}
           </button>
-          <input ref="fileInputRef" type="file" accept=".txt,.md,.markdown" hidden @change="onFileChosen" />
+          <input ref="fileInputRef" type="file" accept=".txt,.md,.markdown,.pdf,.doc,.docx" hidden @change="onFileChosen" />
           <input v-model="kbName" class="name-input" type="text" placeholder="知识库名称（必填，不可与已有库重名）" maxlength="64" />
           <input v-model="kbDescription" class="desc-input" type="text" placeholder="描述（可选，备注这个库考什么）" maxlength="255" />
           <button class="btn ink" :disabled="knowledgeStore.creating || !pendingFile || !kbName.trim()" @click="submitCreate">
@@ -228,7 +228,7 @@ function fmtDate(iso: string): string {
       <div v-else-if="knowledgeStore.bases.length === 0" class="empty">
         <div class="empty-seal">空</div>
         <p class="empty-title">还没有知识库</p>
-        <p class="empty-desc">在上方上传一个「【考点】+【参考答案】」格式的题库文档（txt/md），<br />创建后即可在面试入场时选择它进行背题自检。</p>
+        <p class="empty-desc">在上方上传一个「【考点】+【参考答案】」格式的题库文档（PDF/Word/txt/md），<br />创建后即可在面试入场时选择它进行背题自检。</p>
       </div>
 
       <div v-else class="kb-list">

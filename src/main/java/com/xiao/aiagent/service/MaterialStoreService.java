@@ -47,8 +47,8 @@ public class MaterialStoreService {
 
     private static final Logger log = LoggerFactory.getLogger(MaterialStoreService.class);
 
-    /** 允许的文本扩展名（按文件名校验；分析官消费纯文本，pdf/docx 留给完整版） */
-    private static final Set<String> ALLOWED_EXT = Set.of("txt", "md", "markdown");
+    /** 允许的扩展名（PDF/DOC/DOCX 由 DocumentTextExtractor 抽成纯文本后进入本服务，校验的是原始文件名） */
+    private static final Set<String> ALLOWED_EXT = DocumentTextExtractor.ALLOWED_EXT;
     /** 抽取文本上限（超出截断）：JD/简历文本 6 万字符已远超需要，防超大文件撑爆上下文 */
     private static final int MAX_CHARS = 60_000;
     /** materialId 白名单格式：类型前缀 + 32 位十六进制 MD5（同时是防路径穿越的唯一闸门） */
@@ -79,7 +79,7 @@ public class MaterialStoreService {
 
         String ext = extension(fileName);
         if (!ALLOWED_EXT.contains(ext)) {
-            throw new IllegalArgumentException("仅支持 txt/md 文本文件，收到：" + fileName);
+            throw new IllegalArgumentException("仅支持 PDF/DOC/DOCX/TXT/MD 格式，收到：" + fileName);
         }
         if (content == null || content.isBlank()) {
             throw new IllegalArgumentException("文件内容为空：" + fileName);

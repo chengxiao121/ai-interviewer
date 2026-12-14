@@ -44,8 +44,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     creating.value = true
     error.value = ''
     try {
-      const content = await file.text()
-      lastCreated.value = await createKnowledgeBase(name, file.name, content, description, sourceType)
+      lastCreated.value = await createKnowledgeBase(name, file, description, sourceType)
       await loadBases()
       return lastCreated.value
     } catch (e) {
